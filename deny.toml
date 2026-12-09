@@ -24,24 +24,24 @@ no-default-features = false
 
 [advisories]
 # Vulnerabilidades = error siempre (default del esquema 0.19; postura pre-1.0:
-# bloquear). OJO con los demás defaults de 0.19: al migrar el esquema
-# desapareció el antiguo `unmaintained = "warn"`, y ahora `unmaintained`
-# BLOQUEA en todo el árbol; `unsound` solo bloquea en dependencias directas y
-# `yanked` avisa. cargo-audit (mismo workflow) sigue mostrando unmaintained/
-# unsound/yanked como warnings. Cada excepción va abajo por ID, con razón, y
-# se trackea en SECURITY.md.
+# bloquear). `unsound` bloquea en dependencias directas (default de 0.19) y
+# `yanked` avisa.
+#
+# Crates SIN MANTENIMIENTO: bloquean solo si son dependencia DIRECTA nuestra
+# (`workspace`), porque eso sí se arregla desde aquí cambiando de crate (como
+# chrono → jiff en 0.8.2). Un transitivo sin mantenimiento no se puede arreglar
+# en este repo (depende del crate que lo arrastra): cargo-deny lo omite y
+# cargo-audit, en el mismo workflow, lo sigue listando como warning. Es el mismo
+# criterio que 0.19 aplica por defecto a `unsound`. (Antes de 0.19 la política
+# era `unmaintained = "warn"`; al migrar el esquema pasó, sin querer, a bloquear
+# todo el árbol, y en dic-2026 eso puso el CI en rojo sin haber ninguna
+# vulnerabilidad.)
+unmaintained = "workspace"
+# Excepciones: por ID, con razón, y trackeadas en SECURITY.md.
 # La excepción glib (RUSTSEC-2024-0429) NO se lista aquí: glib solo vive en el
 # Cargo.lock de la GUI (standalone), que se audita en audit.toml; no está en el
 # workspace raíz, así que ignorarlo aquí solo generaría ruido "not encountered".
-ignore = [
-    # RUSTSEC-2026-0543 — chrono sin mantenimiento. Aviso informativo: sin
-    # vulnerabilidad conocida y sin versión arreglada ("No safe upgrade is
-    # available"). Lo usan el núcleo y la CLI/TUI (rangos de fechas con zona
-    # horaria local); el daemon lo enlaza vía el núcleo. La salida real es
-    # migrar a una alternativa mantenida (jiff o time): cambio aparte, con
-    # pruebas. Se exceptúa SOLO este ID; cargo-audit lo sigue reportando.
-    { id = "RUSTSEC-2026-0543", reason = "chrono sin mantenimiento y sin parche; migrar a jiff/time es un cambio aparte (ver SECURITY.md)" },
-]
+ignore = []
 
 [licenses]
 confidence-threshold = 0.8
