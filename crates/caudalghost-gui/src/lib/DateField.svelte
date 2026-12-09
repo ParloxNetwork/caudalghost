@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MONTHS_ES, WEEKDAYS_ES, monthGrid, ymOf, prettyDate, todayISO } from '$lib/calendar';
+  import { MONTHS_ES, WEEKDAYS_ES, monthGrid, ymOf, prettyDate, todayISO } from '#lib/calendar.ts';
 
   let {
     value = '',

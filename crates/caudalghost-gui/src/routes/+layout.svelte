@@ -4,7 +4,7 @@
   import '@fontsource/inter/600.css';
   import '@fontsource/jetbrains-mono/400.css';
   import '@fontsource/jetbrains-mono/600.css';
-  import '$lib/app.css';
+  import '#lib/app.css';
   let { children } = $props();
 </script>
 

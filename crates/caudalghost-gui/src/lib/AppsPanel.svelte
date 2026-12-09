@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { live } from '$lib/live.svelte';
-  import { topApps } from '$lib/live-derive';
-  import { formatUnits } from '$lib/format';
+  import { live } from '#lib/live.svelte.ts';
+  import { topApps } from '#lib/live-derive.ts';
+  import { formatUnits } from '#lib/format.ts';
   const apps = $derived(topApps(live.samples));
   const secs = $derived(Math.max(1, Math.min(60, live.samples.length)));
   const max = $derived(Math.max(1, ...apps.map((a) => a.rx + a.tx)));

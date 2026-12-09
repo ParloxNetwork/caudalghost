@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import RangeChips from '$lib/RangeChips.svelte';
-  import HistoryBreakdown from '$lib/HistoryBreakdown.svelte';
-  import HostsBreakdown from '$lib/HostsBreakdown.svelte';
-  import Chart from '$lib/Chart.svelte';
-  import { history, loadHistory, historyTotals, RANGES } from '$lib/history.svelte';
-  import { live } from '$lib/live.svelte';
-  import { formatUnits } from '$lib/format';
-  import { prettyRangeLabel } from '$lib/history-derive';
+  import RangeChips from '#lib/RangeChips.svelte';
+  import HistoryBreakdown from '#lib/HistoryBreakdown.svelte';
+  import HostsBreakdown from '#lib/HostsBreakdown.svelte';
+  import Chart from '#lib/Chart.svelte';
+  import { history, loadHistory, historyTotals, RANGES } from '#lib/history.svelte.ts';
+  import { live } from '#lib/live.svelte.ts';
+  import { formatUnits } from '#lib/format.ts';
+  import { prettyRangeLabel } from '#lib/history-derive.ts';
 
   const totals = $derived(historyTotals(history.total));
   const rangeLabel = $derived(prettyRangeLabel(history.range, RANGES));

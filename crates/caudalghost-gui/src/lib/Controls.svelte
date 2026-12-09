@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { live, cycleUnits, togglePause, toggleShowAll } from '$lib/live.svelte';
-  import { unitLabel } from '$lib/format';
+  import { live, cycleUnits, togglePause, toggleShowAll } from '#lib/live.svelte.ts';
+  import { unitLabel } from '#lib/format.ts';
   function onKey(e: KeyboardEvent) {
     if (e.target instanceof HTMLElement && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
     if (e.key === 'u') cycleUnits();

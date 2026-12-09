@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { live, view } from '$lib/live.svelte';
+  import { live, view } from '#lib/live.svelte.ts';
   const win = getCurrentWindow();
 </script>
 

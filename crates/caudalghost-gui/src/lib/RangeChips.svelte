@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { history, RANGES, loadHistory } from '$lib/history.svelte';
-  import { rangeToken } from '$lib/history-derive';
-  import DateField from '$lib/DateField.svelte';
+  import { history, RANGES, loadHistory } from '#lib/history.svelte.ts';
+  import { rangeToken } from '#lib/history-derive.ts';
+  import DateField from '#lib/DateField.svelte';
   let mode = $state<'dia' | 'rango'>('dia');
   let day = $state('');
   let desde = $state('');

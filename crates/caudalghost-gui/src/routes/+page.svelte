@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import Titlebar from '$lib/Titlebar.svelte';
-  import Chart from '$lib/Chart.svelte';
-  import AppsPanel from '$lib/AppsPanel.svelte';
-  import IfacesPanel from '$lib/IfacesPanel.svelte';
-  import Controls from '$lib/Controls.svelte';
-  import { live, startLive, reconnect, view } from '$lib/live.svelte';
-  import HistoryView from '$lib/HistoryView.svelte';
-  import { throughputSeries, currentRate, topHosts } from '$lib/live-derive';
-  import { formatUnits } from '$lib/format';
+  import Titlebar from '#lib/Titlebar.svelte';
+  import Chart from '#lib/Chart.svelte';
+  import AppsPanel from '#lib/AppsPanel.svelte';
+  import IfacesPanel from '#lib/IfacesPanel.svelte';
+  import Controls from '#lib/Controls.svelte';
+  import { live, startLive, reconnect, view } from '#lib/live.svelte.ts';
+  import HistoryView from '#lib/HistoryView.svelte';
+  import { throughputSeries, currentRate, topHosts } from '#lib/live-derive.ts';
+  import { formatUnits } from '#lib/format.ts';
 
   const series = $derived(throughputSeries(live.samples, live.showAll));
   const rate = $derived(currentRate(live.samples, live.showAll));

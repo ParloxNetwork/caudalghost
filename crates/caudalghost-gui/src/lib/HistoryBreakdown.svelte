@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { history } from '$lib/history.svelte';
-  import { live } from '$lib/live.svelte';
-  import { formatUnits } from '$lib/format';
+  import { history } from '#lib/history.svelte.ts';
+  import { live } from '#lib/live.svelte.ts';
+  import { formatUnits } from '#lib/format.ts';
 
   const CAT = ['var(--cg-cat-1)', 'var(--cg-cat-2)', 'var(--cg-cat-3)', 'var(--cg-cat-4)', 'var(--cg-cat-5)'];
   const catColor = (i: number) => (i < CAT.length ? CAT[i] : 'var(--cg-cat-other)');
