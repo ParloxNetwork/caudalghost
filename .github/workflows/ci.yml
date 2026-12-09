@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     # INFORMATIVO (no bloquea): compila el crate BPF vía build.rs (aya-build),
     # que usa `rustup run nightly` (Toolchain::default()) + `-Z build-std` y el
-    # linker `bpf-linker` (se compila desde cero, ~2 min). aya-build EXIGE el
+    # linker `bpf-linker` (binario oficial precompilado, ver su paso). aya-build EXIGE el
     # canal `nightly` a secas (no un nightly con nombre de fecha), así que aquí
     # se instala `nightly`, no una fecha pineada. Como aya-build sigue el nightly
     # rolling, un nightly futuro podría romper el build BPF en un día dado, al
@@ -65,8 +65,9 @@ jobs:
       # las ACLs POSIX del socket). El runner limpio no la trae y el enlace final
       # falla con "unable to find library -lacl". (El job rápido `test` no la
       # necesita: no compila caudalghostd.)
-      - name: Instalar libacl (para enlazar el daemon)
-        run: sudo apt-get update && sudo apt-get install -y libacl1-dev
+      # zstd: para desempaquetar el binario oficial de bpf-linker (.tar.zst).
+      - name: Instalar libacl (para enlazar el daemon) y zstd
+        run: sudo apt-get update && sudo apt-get install -y libacl1-dev zstd
 
       - name: Instalar Rust nightly + rust-src
         uses: dtolnay/rust-toolchain@nightly
@@ -78,8 +79,29 @@ jobs:
         with:
           key: daemon-ebpf
 
-      - name: Instalar bpf-linker
-        run: cargo install bpf-linker
+      # bpf-linker: binario OFICIAL precompilado del release de aya-rs (LLVM
+      # enlazado estático), con versión FIJA y SHA-256 verificado. Ya no se usa
+      # `cargo install bpf-linker`: desde 0.13 eso exige tener instalado en el
+      # runner el LLVM exacto del nightly (llvm-config de LLVM 23) y el propio
+      # proyecto lo desaconseja. bpf-linker tiene que entender el LLVM del
+      # nightly (0.13.0 → LLVM 23): cuando el nightly salte de versión de LLVM,
+      # subir BPF_LINKER_VERSION y su hash (GitHub muestra el digest sha256 de
+      # cada archivo en la página del release).
+      - name: Instalar bpf-linker (binario oficial, versión fija + SHA-256)
+        env:
+          BPF_LINKER_VERSION: v0.13.0
+          BPF_LINKER_SHA256: 0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410
+        run: |
+          set -euo pipefail
+          f=bpf-linker-x86_64-unknown-linux-musl.tar.zst
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$f" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/${BPF_LINKER_VERSION}/$f"
+          echo "${BPF_LINKER_SHA256}  $f" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar --zstd -xf "$f" -C "$HOME/.local/bin" bpf-linker
+          rm -f "$f"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/bpf-linker" --version
 
       - name: cargo build -p caudalghostd
         run: cargo build -p caudalghostd
