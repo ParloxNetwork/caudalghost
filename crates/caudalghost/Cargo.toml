@@ -9,7 +9,7 @@ description = "Cliente de CaudalGhost: CLI de un disparo (scriptable) y TUI en v
 [dependencies]
 caudalghost-core = { path = "../caudalghost-core" }
 anyhow.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 clap_mangen.workspace = true

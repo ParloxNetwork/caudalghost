@@ -11,7 +11,7 @@ pub fn socket() -> PathBuf {
 /// Resuelve un token de rango a (start, end, bucket) para la consulta histórica.
 pub fn history_window(
     rango: &str,
-    now: chrono::DateTime<chrono::Local>,
+    now: &jiff::ZonedDateTime,
 ) -> anyhow::Result<(i64, i64, Bucket)> {
     let w = range::resolve(rango, now).map_err(anyhow::Error::msg)?;
     let bucket = range::pick_bucket(w.start, w.end, w.end);
@@ -65,15 +65,15 @@ mod tests {
 
     #[test]
     fn history_window_mapea_rango_a_cubo() {
-        let now = chrono::Local::now();
-        let (s, e, b) = history_window("7d", now).unwrap();
+        let now = jiff::ZonedDateTime::now();
+        let (s, e, b) = history_window("7d", &now).unwrap();
         assert!(e > s);
         assert_eq!(b, Bucket::Hour); // 7 días → cubo hora
     }
 
     #[test]
     fn history_window_rango_invalido_es_error() {
-        assert!(history_window("xxx", chrono::Local::now()).is_err());
+        assert!(history_window("xxx", &jiff::ZonedDateTime::now()).is_err());
     }
 
     #[test]

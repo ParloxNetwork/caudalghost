@@ -301,7 +301,7 @@ impl LiveModel {
 
 /// Rango histórico → ventana (start, end) en epoch UTC. "todo" es todo el registro
 /// (sin filtro de tiempo); el resto delega en `caudalghost_core::range::resolve`.
-pub fn rango_a_ventana(token: &str, ahora: chrono::DateTime<chrono::Local>) -> (i64, i64) {
+pub fn rango_a_ventana(token: &str, ahora: &jiff::ZonedDateTime) -> (i64, i64) {
     if token == "todo" {
         (0, i64::MAX)
     } else {
@@ -1471,10 +1471,10 @@ mod tests {
 
     #[test]
     fn rango_a_ventana_todo_y_token() {
-        let ahora = chrono::Local::now();
-        assert_eq!(super::rango_a_ventana("todo", ahora), (0, i64::MAX));
-        let (s, e) = super::rango_a_ventana("7d", ahora);
-        assert!(s < e && e <= ahora.timestamp() + 1);
+        let ahora = jiff::ZonedDateTime::now();
+        assert_eq!(super::rango_a_ventana("todo", &ahora), (0, i64::MAX));
+        let (s, e) = super::rango_a_ventana("7d", &ahora);
+        assert!(s < e && e <= ahora.timestamp().as_second() + 1);
     }
 
     #[test]

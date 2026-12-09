@@ -22,7 +22,7 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-chrono = "0.4"
+jiff = "1"
 caudalghost-core = { path = "../../caudalghost-core" }
 if-addrs = "0.15"
 

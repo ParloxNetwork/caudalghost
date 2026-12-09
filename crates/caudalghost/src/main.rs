@@ -412,7 +412,7 @@ fn llamar(socket: &std::path::Path, req: &Request) -> Result<Response, SalidaErr
 
 /// Resuelve un token de rango o lo reporta como `RangoInvalido`.
 fn resolver_rango(rango: &str) -> Result<range::Window, SalidaError> {
-    range::resolve(rango, chrono::Local::now()).map_err(SalidaError::RangoInvalido)
+    range::resolve(rango, &jiff::ZonedDateTime::now()).map_err(SalidaError::RangoInvalido)
 }
 
 /// Resuelve el socket a usar con precedencia `--socket` > `CAUDALGHOST_SOCKET`
@@ -807,7 +807,7 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
             let no_header = no_header_para(salida)?;
             let w = resolver_rango(rango)?;
             let bucket = bucket.map(Bucket::from).unwrap_or_else(|| {
-                range::pick_bucket(w.start, w.end, chrono::Local::now().timestamp())
+                range::pick_bucket(w.start, w.end, jiff::Timestamp::now().as_second())
             });
             let resp = llamar(
                 &socket,

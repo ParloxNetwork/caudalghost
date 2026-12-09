@@ -137,8 +137,10 @@ pub fn run(socket: &Path, window: u32, all: bool) -> anyhow::Result<()> {
                     }
                 };
             model.iface_ips = netinfo::read_iface_ipv4s();
-            let (h_start, h_end) =
-                state::rango_a_ventana(state::RANGOS[model.hist_range_idx], chrono::Local::now());
+            let (h_start, h_end) = state::rango_a_ventana(
+                state::RANGOS[model.hist_range_idx],
+                &jiff::ZonedDateTime::now(),
+            );
             if let Ok(resp) = crate::client::call(
                 socket,
                 &Request::Total {

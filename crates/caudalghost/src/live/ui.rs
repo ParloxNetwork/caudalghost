@@ -2,7 +2,6 @@
 
 use crate::live::state::{frescura, Focus, LiveModel, Mode, Nivel, Vista};
 use crate::render::format_units;
-use chrono::Datelike;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -210,8 +209,8 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect) {
 /// para determinismo en tests.
 const ANCHO_MIN_FECHA: u16 = 60;
 
-fn formatear_fecha_hora(ahora: chrono::DateTime<chrono::Local>, ancho: u16) -> String {
-    let hora = ahora.format("%H:%M:%S").to_string();
+fn formatear_fecha_hora(ahora: &jiff::ZonedDateTime, ancho: u16) -> String {
+    let hora = ahora.strftime("%H:%M:%S").to_string();
     if ancho < ANCHO_MIN_FECHA {
         return hora;
     }
@@ -219,8 +218,8 @@ fn formatear_fecha_hora(ahora: chrono::DateTime<chrono::Local>, ancho: u16) -> S
     const MESES: [&str; 12] = [
         "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
     ];
-    let dia = DIAS[ahora.weekday().num_days_from_monday() as usize];
-    let mes = MESES[ahora.month0() as usize];
+    let dia = DIAS[ahora.weekday().to_monday_zero_offset() as usize];
+    let mes = MESES[(ahora.month() - 1) as usize];
     format!("{dia} {:02} {mes} {} · {hora}", ahora.day(), ahora.year())
 }
 
@@ -243,11 +242,11 @@ pub fn draw_header(frame: &mut Frame, model: &LiveModel, area: Rect) {
             Style::default().fg(Color::Red),
         )
     };
-    let ahora = chrono::Local::now();
-    let hora = formatear_fecha_hora(ahora, area.width);
+    let ahora = jiff::ZonedDateTime::now();
+    let hora = formatear_fecha_hora(&ahora, area.width);
     let pausa = if model.paused { "  [PAUSA]" } else { "" };
     let (nivel, texto_frescura) = match model.samples.last() {
-        Some(s) => frescura(s.ts, ahora.timestamp()),
+        Some(s) => frescura(s.ts, ahora.timestamp().as_second()),
         None => (Nivel::Rojo, "sin datos".to_string()),
     };
     let dato = Span::styled(
@@ -2524,11 +2523,11 @@ mod tests {
 
     #[test]
     fn formatear_fecha_hora_ancho_holgado_incluye_fecha_con_año() {
-        use chrono::TimeZone;
-        let ahora = chrono::Local
-            .with_ymd_and_hms(2026, 7, 2, 16, 38, 57)
+        let ahora = jiff::civil::date(2026, 7, 2)
+            .at(16, 38, 57, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .unwrap();
-        let s = super::formatear_fecha_hora(ahora, 80);
+        let s = super::formatear_fecha_hora(&ahora, 80);
         // 2026-07-02 es jueves (verificado con `date -d 2026-07-02 +%A`); el plan
         // original decía "mié", que no corresponde a esa fecha real.
         assert_eq!(s, "jue 02 jul 2026 · 16:38:57");
@@ -2536,11 +2535,11 @@ mod tests {
 
     #[test]
     fn formatear_fecha_hora_ancho_estrecho_solo_hora() {
-        use chrono::TimeZone;
-        let ahora = chrono::Local
-            .with_ymd_and_hms(2026, 7, 2, 16, 38, 57)
+        let ahora = jiff::civil::date(2026, 7, 2)
+            .at(16, 38, 57, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .unwrap();
-        let s = super::formatear_fecha_hora(ahora, 40);
+        let s = super::formatear_fecha_hora(&ahora, 40);
         assert_eq!(s, "16:38:57");
     }
 

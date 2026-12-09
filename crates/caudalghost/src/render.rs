@@ -1,6 +1,6 @@
 use caudalghost_core::proto::{AppRow, Bucket, RemoteRow, SeriePoint, TotalRow};
-use chrono::{Local, TimeZone};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, CellAlignment, Table};
+use jiff::{tz::TimeZone, Timestamp};
 use owo_colors::{OwoColorize, Stream::Stdout};
 use serde::Serialize;
 
@@ -159,11 +159,13 @@ impl SerieRow {
             Bucket::Minute | Bucket::Hour => "%m-%d %H:%M",
             Bucket::Day => "%Y-%m-%d",
         };
-        let etiqueta = Local
-            .timestamp_opt(p.ts, 0)
-            .single()
-            .map(|dt| dt.format(fmt).to_string())
-            .unwrap_or_else(|| p.ts.to_string());
+        let etiqueta = Timestamp::from_second(p.ts)
+            .map(|t| {
+                t.to_zoned_datetime(TimeZone::system())
+                    .strftime(fmt)
+                    .to_string()
+            })
+            .unwrap_or_else(|_| p.ts.to_string());
         SerieRow {
             ts: p.ts,
             rx: p.rx,

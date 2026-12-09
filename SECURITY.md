@@ -59,12 +59,6 @@ Por honestidad, los documentamos en vez de esconderlos:
   vulnerabilidades**. El único "arreglo" automático (`npm audit fix --force`) haría un downgrade a
   `@sveltejs/kit@0.0.30` que rompería la GUI, así que **no** se aplica; se despejará subiendo SvelteKit a
   `>2.69.2` (con prueba de la GUI). El job `npm-audit-gui` la vigila (informativo).
-- **`chrono` sin mantenimiento — `RUSTSEC-2026-0543`.** Aviso **informativo**: no hay vulnerabilidad conocida,
-  pero el crate de fechas quedó sin mantenimiento y no existe versión "arreglada". Lo usan el núcleo y la CLI/TUI
-  (rangos de fechas con zona horaria local); el daemon lo enlaza vía el núcleo. La salida real es **migrar** a una
-  alternativa mantenida (`jiff` o `time`), un cambio aparte que necesita pruebas de fechas y zonas horarias.
-  Mientras tanto `cargo-deny` exceptúa **solo ese ID** (con razón, en `deny.toml`) y `cargo audit` lo sigue
-  reportando cada semana.
 - **Reutilización de PID en la atribución por app.** La atribución cgroup→app es *best-effort*: entre que el
   kernel entrega un PID y se lee `/proc`, ese PID pudo reciclarse. Puede atribuir mal tráfico en casos raros;
   es una limitación conocida, no un fallo de seguridad.
@@ -136,12 +130,6 @@ request must never crash the daemon (at most it closes that connection).
   automatic "fix" (`npm audit fix --force`) would downgrade to `@sveltejs/kit@0.0.30` and break the GUI, so it is
   **not** applied; it will clear by bumping SvelteKit to `>2.69.2` (with a GUI build test). The `npm-audit-gui`
   job watches it (informational).
-- **`chrono` unmaintained — `RUSTSEC-2026-0543`.** **Informational** advisory: no known vulnerability, but the
-  date/time crate is no longer maintained and there is no "fixed" version. Used by the core and the CLI/TUI (date
-  ranges in the local time zone); the daemon links it through the core. The real fix is to **migrate** to a
-  maintained alternative (`jiff` or `time`), a separate change that needs date and time-zone tests. Meanwhile
-  `cargo-deny` exempts **only that ID** (with a reason, in `deny.toml`) and `cargo audit` keeps reporting it
-  weekly.
 - **PID reuse in app attribution** — cgroup→app attribution is best-effort; a recycled PID can occasionally
   mis-attribute traffic. A known limitation, not a security flaw.
 - **Very long app-label collision** — app names are capped (128 chars); two apps sharing a very long prefix

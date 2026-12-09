@@ -93,7 +93,7 @@ struct HistoryData {
 #[tauri::command]
 fn history(rango: String) -> Result<HistoryData, String> {
     let (start, end, bucket) =
-        ipc::history_window(&rango, chrono::Local::now()).map_err(|e| e.to_string())?;
+        ipc::history_window(&rango, &jiff::ZonedDateTime::now()).map_err(|e| e.to_string())?;
     let series = match ipc::call(&Request::Series { start, end, bucket })? {
         Response::Series { points } => points,
         Response::Error { message } => return Err(message),
@@ -135,7 +135,7 @@ fn top_remotes(
     app: Option<String>,
 ) -> Result<Vec<caudalghost_core::proto::RemoteRow>, String> {
     let (start, end, _bucket) =
-        ipc::history_window(&rango, chrono::Local::now()).map_err(|e| e.to_string())?;
+        ipc::history_window(&rango, &jiff::ZonedDateTime::now()).map_err(|e| e.to_string())?;
     match ipc::call(&Request::TopRemotes { start, end, app })? {
         Response::TopRemotes { rows } => Ok(rows),
         Response::Error { message } => Err(message),
