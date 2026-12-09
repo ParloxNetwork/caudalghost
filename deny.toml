@@ -23,12 +23,25 @@ all-features = false
 no-default-features = false
 
 [advisories]
-# Vulnerabilidades y unsoundness = error por defecto (postura pre-1.0:
-# bloquear). Paquetes sin mantenimiento / notices se reportan sin bloquear.
+# Vulnerabilidades = error siempre (default del esquema 0.19; postura pre-1.0:
+# bloquear). OJO con los demás defaults de 0.19: al migrar el esquema
+# desapareció el antiguo `unmaintained = "warn"`, y ahora `unmaintained`
+# BLOQUEA en todo el árbol; `unsound` solo bloquea en dependencias directas y
+# `yanked` avisa. cargo-audit (mismo workflow) sigue mostrando unmaintained/
+# unsound/yanked como warnings. Cada excepción va abajo por ID, con razón, y
+# se trackea en SECURITY.md.
 # La excepción glib (RUSTSEC-2024-0429) NO se lista aquí: glib solo vive en el
 # Cargo.lock de la GUI (standalone), que se audita en audit.toml; no está en el
 # workspace raíz, así que ignorarlo aquí solo generaría ruido "not encountered".
-ignore = []
+ignore = [
+    # RUSTSEC-2026-0543 — chrono sin mantenimiento. Aviso informativo: sin
+    # vulnerabilidad conocida y sin versión arreglada ("No safe upgrade is
+    # available"). Lo usan el núcleo y la CLI/TUI (rangos de fechas con zona
+    # horaria local); el daemon lo enlaza vía el núcleo. La salida real es
+    # migrar a una alternativa mantenida (jiff o time): cambio aparte, con
+    # pruebas. Se exceptúa SOLO este ID; cargo-audit lo sigue reportando.
+    { id = "RUSTSEC-2026-0543", reason = "chrono sin mantenimiento y sin parche; migrar a jiff/time es un cambio aparte (ver SECURITY.md)" },
+]
 
 [licenses]
 confidence-threshold = 0.8
