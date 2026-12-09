@@ -2,6 +2,39 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es/). Versionado semántico.
 
+## [0.8.2] — 2026-12-09
+
+### Seguridad — dependencias al día (sin cambios en el protocolo ni en el formato de datos)
+
+Release de mantenimiento: la base de advisories de Rust (RustSec) publicó avisos nuevos contra versiones que
+fijaba el `Cargo.lock`. **No hubo ningún incidente**: la exposición real era baja y se instala como actualización
+normal, conservando el histórico.
+
+- **SQLite embebido 3.45 → 3.54.1** (`rusqlite` 0.31 → 0.41) — RUSTSEC-2026-0459 / CVE-2026-119375: SQLite < 3.54
+  podía devolver memoria sin inicializar al abrir una base junto a un `-wal` escrito por un tercero. En CaudalGhost
+  la base y su `-wal` solo los escribe el usuario del daemon. Verificado con una copia de una base real creada con
+  3.45: abre íntegra (`integrity_check`), en modo WAL y con las escrituras del daemon.
+- **`serde_json` 1.0.157** (RUSTSEC-2026-0649/0650/0659) y subidas compatibles de `lru`, `rustix` y
+  `pin-project-lite`; en la GUI además `url`, `cookie`, `anyhow` y `tokio`.
+- **Fechas: `chrono` → `jiff`.** `chrono` quedó sin mantenimiento (RUSTSEC-2026-0543). Con el cambio se corrigen dos
+  detalles de los rangos por día (`hoy`, `ayer`, `dia:`, `rango:`, `este-mes`, `este-anio`), que ahora cortan en el
+  inicio real de cada día de tu zona horaria:
+  - en los cambios de horario de verano, los días de 23 o 25 horas se cuentan completos (antes se asumían 24 h
+    y el corte se desviaba una hora);
+  - en zonas donde ese día no existe la medianoche (p. ej. Chile al entrar al horario de verano), los rangos
+    **fallaban todo ese día**; ahora el día empieza en su primer instante (la 01:00).
+  En zonas sin horario de verano (como Ecuador) los resultados no cambian.
+- **GUI: SvelteKit 3 + Vite 8.** Cierra las 23 alertas de las herramientas de build del frontend (ninguna viajaba
+  en la `.deb` ni era explotable en la GUI). Sin cambios visibles.
+
+### CI
+
+- El workflow **Security** vuelve a verde. `cargo-deny` bloquea un crate **sin mantenimiento** solo si es
+  dependencia **directa** (eso se arregla aquí, como `chrono`); los transitivos siguen visibles como aviso en
+  `cargo-audit`. Las vulnerabilidades bloquean siempre.
+- Job eBPF: `bpf-linker` pasa a instalarse desde el **binario oficial**, con versión fija y SHA-256 verificado
+  (`cargo install` exige ahora el LLVM exacto del nightly en la máquina).
+
 ## [0.8.1] — 2026-07-06
 
 ### Interfaz — cliente-only (sin cambios en el daemon ni el protocolo)

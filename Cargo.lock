@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "caudalghost"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "caudalghost-core",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "caudalghost-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "jiff",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "caudalghost-ebpf"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "aya-ebpf",
  "caudalghost-ebpf-common",
@@ -344,14 +344,14 @@ dependencies = [
 
 [[package]]
 name = "caudalghost-ebpf-common"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "aya",
 ]
 
 [[package]]
 name = "caudalghostd"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "aya",
