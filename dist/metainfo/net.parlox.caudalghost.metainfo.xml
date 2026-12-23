@@ -5,7 +5,7 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-only</project_license>
   <name>CaudalGhost</name>
-  <summary>Monitor de uso de red por aplicación y servidor</summary>
+  <summary>Monitor de uso de red por aplicación y host</summary>
   <description>
     <p>
       CaudalGhost mide tu uso de red por interfaz y por aplicación (eBPF), con
@@ -35,6 +35,31 @@
     <binary>caudalghost-gui</binary>
   </provides>
   <releases>
+    <release version="0.8.3" date="2026-12-23">
+      <description>
+        <p>Una sola cifra: el total cuenta solo la red física, igual en la terminal y en la app. Los días van en tu hora local y los hosts en vivo muestran su tasa real.</p>
+      </description>
+    </release>
+    <release version="0.8.2" date="2026-12-09">
+      <description>
+        <p>Dependencias de seguridad al día y rangos correctos en los cambios de horario.</p>
+      </description>
+    </release>
+    <release version="0.8.1" date="2026-07-06">
+      <description>
+        <p>El panel de destinos pasa a llamarse «Hosts».</p>
+      </description>
+    </release>
+    <release version="0.8.0" date="2026-07-04">
+      <description>
+        <p>Segundo endurecimiento de seguridad del servicio y de la app.</p>
+      </description>
+    </release>
+    <release version="0.7.4" date="2026-07-04">
+      <description>
+        <p>CLI: ordenar por columna, omitir la cabecera en CSV y ejemplos en la ayuda.</p>
+      </description>
+    </release>
     <release version="0.7.3" date="2026-07-03">
       <description>
         <p>Página del proyecto y metadatos del paquete para los software centers.</p>

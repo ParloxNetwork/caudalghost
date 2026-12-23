@@ -8,7 +8,7 @@
 ### El instrumento sereno que mide el caudal de tu red — observa, jamás interfiere.
 
 [![Licencia](https://img.shields.io/badge/licencia-AGPL--3.0-22D3EE)](LICENSE)
-[![Versión](https://img.shields.io/badge/versión-0.8.1-0E7490)](CHANGELOG.md)
+[![Versión](https://img.shields.io/github/v/tag/ParloxNetwork/caudalghost?sort=semver&label=versi%C3%B3n&color=0E7490)](CHANGELOG.md)
 [![Plataforma](https://img.shields.io/badge/Linux-Debian_·_Ubuntu-5A7079)](#-instalación)
 [![Hecho por Parlox Network](https://img.shields.io/badge/hecho_por-Parlox_Network-E3262E)](https://caudalghost.parlox.net)
 
@@ -18,7 +18,7 @@
 
 ---
 
-**CaudalGhost** te muestra **qué aplicaciones y a qué servidores** consume tu conexión —
+**CaudalGhost** te muestra **qué aplicaciones consumen tu conexión y con qué hosts hablan** —
 medido por interfaz y por aplicación con **eBPF**, con histórico escalonado en **SQLite** y un
 panel **en vivo**. Es **telemetría pura**: solo observa, no es un firewall y **nada llama a casa**.
 
@@ -29,7 +29,7 @@ Un mismo `daemon`, tres formas de mirarlo:
 | | | |
 |---|---|---|
 | **CLI** — `caudalghost` | consultas de un disparo, **scriptables** (`table`/`json`/`csv`/`ndjson`) | para cron, systemd y pipelines con `jq` |
-| **TUI** — `caudalghost live` | dashboard interactivo a **pantalla completa** en la terminal | apps · interfaces · servidores, en vivo o histórico |
+| **TUI** — `caudalghost live` | dashboard interactivo a **pantalla completa** en la terminal | apps · interfaces · hosts, en vivo o histórico |
 | **GUI** — `caudalghost-gui` | app de **escritorio** con gráficos fluidos | para el día a día |
 
 ```console
@@ -56,17 +56,19 @@ syncthing,41.9 MiB
 
 ### 📦 Instalación
 
-Dos ediciones `.deb` (Debian/Ubuntu y derivadas):
+Dos ediciones `.deb`, para Ubuntu 24.04+ y Debian 13+:
 
-```bash
-# Escritorio — daemon + CLI + GUI
-sudo apt install ./caudalghost_0.8.1-1_amd64.deb
+- **Escritorio** (`caudalghost`) — daemon + CLI + GUI
+- **Servidor** (`caudalghost-server`) — daemon + CLI, sin dependencias gráficas
 
-# Servidor headless — daemon + CLI (sin GUI)
-sudo apt install ./caudalghost-server_0.8.1-1_amd64.deb
-```
+La primera descarga pública está en preparación. Mientras tanto, construye los paquetes desde
+el código: [guía de instalación](dist/INSTALL.md).
 
-Descarga la última versión en [**Releases**](../../releases) o en [caudalghost.parlox.net](https://caudalghost.parlox.net).
+### 📏 Qué mide el total
+
+El total es lo que cruza tus **interfaces físicas** (Ethernet, Wi-Fi, módem). La VPN, los puentes
+y Docker se listan aparte: sus bytes ya pasan por la física, y sumarlos los contaría dos veces. El
+mismo rango da la misma cifra en la CLI, la TUI y la GUI.
 
 ### 🛡️ Privacidad y seguridad
 
@@ -85,7 +87,7 @@ Documentación, capturas de la GUI y el porqué del diseño en **[caudalghost.pa
 
 ## 🇬🇧 English
 
-**CaudalGhost** shows you **which apps and which servers** your connection is talking to —
+**CaudalGhost** shows you **which apps use your connection and which hosts they talk to** —
 measured per interface and per application with **eBPF**, with tiered history in **SQLite** and a
 **live** dashboard. It's **pure telemetry**: it only watches — it is not a firewall and **nothing
 phones home**.
@@ -97,7 +99,7 @@ One `daemon`, three ways to look at it:
 | | | |
 |---|---|---|
 | **CLI** — `caudalghost` | one-shot, **scriptable** queries (`table`/`json`/`csv`/`ndjson`) | for cron, systemd and `jq` pipelines |
-| **TUI** — `caudalghost live` | interactive **full-screen** terminal dashboard | apps · interfaces · servers, live or historical |
+| **TUI** — `caudalghost live` | interactive **full-screen** terminal dashboard | apps · interfaces · hosts, live or historical |
 | **GUI** — `caudalghost-gui` | **desktop** app with fluid charts | for everyday use |
 
 ```console
@@ -115,17 +117,19 @@ $ caudalghost serie hoy      # "hoy" = today
 
 ### 📦 Install
 
-Two `.deb` editions (Debian/Ubuntu and derivatives):
+Two `.deb` editions, for Ubuntu 24.04+ and Debian 13+:
 
-```bash
-# Desktop — daemon + CLI + GUI
-sudo apt install ./caudalghost_0.8.1-1_amd64.deb
+- **Desktop** (`caudalghost`) — daemon + CLI + GUI
+- **Server** (`caudalghost-server`) — daemon + CLI, no graphical dependencies
 
-# Headless server — daemon + CLI (no GUI)
-sudo apt install ./caudalghost-server_0.8.1-1_amd64.deb
-```
+The first public download is on its way. Until then, build the packages from source:
+[install guide (Spanish)](dist/INSTALL.md).
 
-Grab the latest build from [**Releases**](../../releases) or [caudalghost.parlox.net](https://caudalghost.parlox.net).
+### 📏 What the total counts
+
+The total is what crosses your **physical interfaces** (Ethernet, Wi-Fi, modem). VPNs, bridges and
+Docker are listed separately: their bytes already go through a physical one, so adding them would
+count them twice. The same range gives the same figure in the CLI, the TUI and the GUI.
 
 ### 🛡️ Privacy & security
 

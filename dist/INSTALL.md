@@ -1,42 +1,74 @@
-# Instalar CaudalGhost en Ubuntu/Kubuntu (.deb)
+# Instalar CaudalGhost (Debian/Ubuntu)
 
-Dos paquetes: `caudalghost` (daemon + CLI, la mitad privilegiada) y
-`caudalghost-gui` (la GUI, depende del primero).
+Hay dos ediciones, un solo paquete `.deb` cada una. Escoge una: no conviven en la misma
+máquina.
 
-## Instalar
+| Edición | Paquete | Trae |
+|---|---|---|
+| Escritorio | `caudalghost` | daemon + CLI + GUI |
+| Servidor | `caudalghost-server` | daemon + CLI, sin dependencias gráficas |
+
+Requiere Ubuntu 24.04+ o Debian 13+ (64 bits), con systemd.
+
+## 1. Construir los paquetes
+
+Dependencias del sistema:
 
 ```bash
-# Construir (sin sudo):
-cargo build --release
-( cd crates/caudalghostd && cargo deb --no-build )
-( cd crates/caudalghost-gui && cargo tauri build --bundles deb )
-
-# Instalar ambos (esto SÍ pide tu contraseña una vez — es la instalación,
-# no el uso diario):
-sudo apt install ./target/debian/caudalghost_*_amd64.deb \
-                 ./crates/caudalghost-gui/src-tauri/target/release/bundle/deb/*.deb
+sudo apt install build-essential pkg-config libacl1-dev \
+                 libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev   # estas tres, solo para la GUI
 ```
 
-El paquete del daemon crea el usuario de sistema `caudalghost`, instala y
-**habilita** el servicio (arranca solo en cada boot, sin sudo), y coloca la regla
-polkit para que F4 resuelva hostnames. El paquete de la GUI te añade al grupo
-`caudalghost`.
+Herramientas de Rust (con [rustup](https://rustup.rs)) y, para la GUI, Node 22 con npm:
 
-## Un paso manual: re-login
+```bash
+rustup toolchain install stable
+rustup toolchain install nightly --component rust-src   # compila la pieza eBPF
+cargo install --locked cargo-deb tauri-cli
+```
 
-El acceso al socket es por grupo. Tras instalar, **cierra sesión y vuelve a
-entrar** (o `newgrp caudalghost`) para que la CLI/GUI conecten sin sudo.
+La pieza eBPF necesita además `bpf-linker`: usa el
+[binario oficial](https://github.com/aya-rs/bpf-linker/releases) y déjalo en tu `PATH`.
 
-## Comprobar
+```bash
+( cd crates/caudalghost-gui && npm ci )
+./scripts/build-debs.sh            # las dos ediciones
+./scripts/build-debs.sh server     # solo la de servidor (no necesita Node ni las libs de la GUI)
+```
+
+Los `.deb` quedan en `target/debian/`.
+
+## 2. Instalar
+
+```bash
+sudo apt install ./target/debian/caudalghost_*_amd64.deb           # escritorio
+sudo apt install ./target/debian/caudalghost-server_*_amd64.deb    # servidor
+```
+
+Es el único paso con privilegios. El paquete crea el usuario de sistema `caudalghost`,
+instala y arranca el servicio, y añade la regla de polkit que permite ver nombres de host
+en vez de IPs. Una versión nueva se instala igual, encima, y conserva el histórico.
+
+## 3. Quién puede consultar
+
+- **Escritorio:** cualquier usuario con la sesión iniciada, sin volver a entrar ni usar sudo.
+- **Servidor:** solo los miembros del grupo `caudalghost`. Quien instala queda dentro; para
+  sumar a alguien, `sudo usermod -aG caudalghost <usuario>`. El cambio se aplica al volver a
+  iniciar sesión.
+
+## 4. Comprobar
 
 ```bash
 systemctl status caudalghostd        # activo, como usuario caudalghost
-caudalghost ping                     # responde, sin sudo
-caudalghost hosts 5m                 # hostnames (no solo IPs) → polkit OK
+caudalghost ping                     # responde, sin sudo; debe decir «eBPF: activo»
+caudalghost hosts 5m                 # nombres, no solo IPs
 ```
 
 ## Desinstalar
 
 ```bash
-sudo apt remove caudalghost-gui caudalghost
+sudo apt remove caudalghost          # conserva el histórico
+sudo apt purge caudalghost           # lo borra también (/var/lib/caudalghost)
 ```
+
+En la edición servidor, el paquete es `caudalghost-server`.
