@@ -26,10 +26,8 @@ pub fn app_from_cgroup(line: &str) -> Option<String> {
         clean_app_unit(rest)
     } else if let Some(rest) = last.strip_prefix("snap.") {
         rest.split('.').next().unwrap_or("").to_string()
-    } else if let Some(name) = last.strip_suffix(".service") {
-        name.to_string()
     } else {
-        return None;
+        last.strip_suffix(".service")?.to_string()
     };
     // Casos límite que producen etiqueta vacía ('app-.scope', 'snap.', '.service'
     // exacto): no son una app real. Devolver None (cae a comm/(desconocido)) en
