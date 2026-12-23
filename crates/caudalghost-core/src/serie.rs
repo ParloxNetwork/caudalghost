@@ -12,7 +12,9 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
-/// Primer día UTC del que el daemon conserva seguro todas las horas.
+/// Primer día UTC del que el daemon conserva seguro todas las horas. Deja un día de margen
+/// sobre su límite: si la medianoche cae entre esta cuenta y la suya, pediría horas que ya
+/// no existen.
 pub fn horas_desde(now: i64) -> i64 {
     const DIA: i64 = 86_400;
     (now - HOUR_RETENTION_SECS).div_euclid(DIA) * DIA + DIA

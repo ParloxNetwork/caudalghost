@@ -96,15 +96,17 @@ impl Clases {
             .unwrap_or_else(|| Clase::por_nombre(iface))
     }
 
-    /// De las interfaces dadas, las que suman en el total: las físicas. Si no hay
-    /// ninguna (p. ej. dentro de un contenedor, donde `eth0` es un veth), todas menos
-    /// el loopback.
+    /// De las interfaces dadas, las que suman en el total: las físicas. Si la máquina no
+    /// tiene ninguna (p. ej. un contenedor, donde `eth0` es un veth), todas menos el
+    /// loopback.
     pub fn cuentan<'a>(&self, ifaces: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
         let (fisicas, resto): (BTreeSet<&str>, BTreeSet<&str>) = ifaces
             .into_iter()
             .filter(|i| self.de(i) != Clase::Loopback)
             .partition(|i| self.de(i) == Clase::Fisica);
-        let suman = if fisicas.is_empty() { resto } else { fisicas };
+        // Aunque en este rango no aparezca ninguna: basta con que la máquina la tenga.
+        let hay_fisicas = !fisicas.is_empty() || self.0.values().any(|c| *c == Clase::Fisica);
+        let suman = if hay_fisicas { fisicas } else { resto };
         suman.into_iter().map(str::to_string).collect()
     }
 
@@ -250,6 +252,15 @@ mod tests {
         c.poner("eth0", Clase::Virtual);
         let filas = [fila("eth0", 70, 7), fila("lo", 9, 9)];
         assert_eq!(c.total(&filas), (70, 7));
+    }
+
+    #[test]
+    fn si_la_maquina_tiene_una_fisica_un_rango_solo_con_vpn_no_cuenta() {
+        // La regla mira la máquina, no el rango: si cambiara de un rango a otro, la suma
+        // de los días no daría el total.
+        let mut c = Clases::default();
+        c.poner("wlp2s0", Clase::Fisica);
+        assert_eq!(c.total(&[fila("wg0", 100, 10)]), (0, 0));
     }
 
     #[test]
