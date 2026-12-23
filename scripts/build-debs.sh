@@ -8,6 +8,7 @@
 # Salida:
 #   target/debian/caudalghost_<ver>_amd64.deb         -> escritorio (daemon+CLI+GUI)
 #   target/debian/caudalghost-server_<ver>_amd64.deb  -> headless   (daemon+CLI)
+#   dist-archive/<ver>/                               -> copia de cada versión
 #
 # Requisitos en el PATH: cargo, cargo-deb, cargo-tauri, npm.
 #
@@ -78,6 +79,14 @@ case "$target" in
     *)       echo "uso: $0 [both|desktop|server]" >&2; exit 2 ;;
 esac
 
+# cargo-deb limpia target/debian en cada corrida: sin esta copia, construir una versión
+# borra los .deb de la anterior, que son los que hacen falta para volver atrás.
+for deb in target/debian/*.deb; do
+    archivo="dist-archive/$(dpkg-deb -f "$deb" Version | sed 's/-[^-]*$//')"
+    mkdir -p "$archivo"
+    cp -f "$deb" "$archivo/"
+done
+
 echo ""
-echo "==> Listo. Artefactos en target/debian/:"
+echo "==> Listo. Artefactos en target/debian/ (copia por versión en dist-archive/):"
 ls -lh target/debian/*.deb | awk '{print "   " $5, $9}'
