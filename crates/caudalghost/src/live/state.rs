@@ -1,5 +1,8 @@
 //! Modelo puro del dashboard en vivo y sus derivaciones (sin I/O, testeable).
 
+use caudalghost_core::iface::Clase;
+use std::collections::BTreeSet;
+
 /// Ventana de agregación de los paneles apps/interfaces — tasas responsivas
 /// independientes del ancho del gráfico.
 pub const PANEL_WINDOW_SECS: usize = 60;
@@ -70,6 +73,8 @@ pub struct LiveModel {
     pub show_all: bool,
     pub units: crate::render::UnitMode,
     pub samples: Vec<caudalghost_core::types::Sample>,
+    /// Clase de cada interfaz, según el daemon: decide cuáles suman en el total.
+    pub clases: caudalghost_core::iface::Clases,
     /// IPv4 por interfaz (nombre → IP), leída del sistema local. Vacío al inicio.
     pub iface_ips: std::collections::HashMap<String, String>,
     /// Histórico acumulado de apps (todo el registro). Vacío al inicio.
@@ -114,19 +119,27 @@ pub struct LiveModel {
 pub const RANGOS: [&str; 5] = ["todo", "hoy", "ayer", "7d", "30d"];
 
 impl LiveModel {
-    fn incluir(&self, iface: &str) -> bool {
-        self.show_all || iface != "lo"
+    /// ¿Se lista? Todas menos el loopback, salvo que se pida con 'a'.
+    pub fn listar(&self, iface: &str) -> bool {
+        self.show_all || self.clases.de(iface) != Clase::Loopback
     }
 
-    /// Throughput total por segundo sobre la ventana: (serie rx, serie tx).
+    /// Interfaces en vivo que suman en el total (regla de `caudalghost_core::iface`).
+    pub fn suman(&self) -> BTreeSet<String> {
+        let vistas = self.samples.iter().flat_map(|s| &s.deltas);
+        self.clases.cuentan(vistas.map(|d| d.iface.as_str()))
+    }
+
+    /// Caudal de red por segundo sobre la ventana: (serie rx, serie tx).
     pub fn throughput_series(&self) -> (Vec<u64>, Vec<u64>) {
+        let suman = self.suman();
         let mut rx = Vec::with_capacity(self.samples.len());
         let mut tx = Vec::with_capacity(self.samples.len());
         for s in &self.samples {
             let mut r = 0u64;
             let mut t = 0u64;
             for d in &s.deltas {
-                if self.incluir(&d.iface) {
+                if suman.contains(&d.iface) {
                     r += d.rx;
                     t += d.tx;
                 }
@@ -142,10 +155,11 @@ impl LiveModel {
         match self.samples.last() {
             None => (0, 0),
             Some(s) => {
+                let suman = self.suman();
                 let mut r = 0;
                 let mut t = 0;
                 for d in &s.deltas {
-                    if self.incluir(&d.iface) {
+                    if suman.contains(&d.iface) {
                         r += d.rx;
                         t += d.tx;
                     }
@@ -194,7 +208,8 @@ impl LiveModel {
     }
 
     /// Interfaces agregadas sobre los últimos PANEL_WINDOW_SECS samples:
-    /// (iface, rx, tx, serie rx+tx por segundo alineada). Ordenadas por total desc.
+    /// (iface, rx, tx, serie rx+tx por segundo alineada). Primero las físicas; dentro de
+    /// cada clase, por total desc.
     pub fn iface_rows(&self) -> Vec<(String, u64, u64, Vec<u64>)> {
         use std::collections::BTreeMap;
         let start = self.samples.len().saturating_sub(PANEL_WINDOW_SECS);
@@ -202,7 +217,7 @@ impl LiveModel {
         let mut tot: BTreeMap<String, (u64, u64, Vec<u64>)> = BTreeMap::new();
         for (i, s) in recientes.iter().enumerate() {
             for d in &s.deltas {
-                if self.incluir(&d.iface) {
+                if self.listar(&d.iface) {
                     let e = tot.entry(d.iface.clone()).or_default();
                     e.0 += d.rx;
                     e.1 += d.tx;
@@ -223,7 +238,7 @@ impl LiveModel {
             .into_iter()
             .map(|(i, (rx, tx, serie))| (i, rx, tx, serie))
             .collect();
-        v.sort_by_key(|(_, rx, tx, _)| std::cmp::Reverse(rx + tx));
+        v.sort_by_key(|(i, rx, tx, _)| (self.clases.de(i), std::cmp::Reverse(rx + tx)));
         v
     }
 
@@ -366,7 +381,7 @@ pub fn keymap_activo() -> Vec<(&'static str, &'static str)> {
         ("q", "Salir (solo en modo Normal)"),
         ("Esc", "Retrocede un nivel según el modo"),
         ("p", "Pausa + activa scrub"),
-        ("a", "Incluir/excluir loopback"),
+        ("a", "Mostrar/ocultar loopback (nunca suma)"),
         ("u", "Ciclar unidades (KiB/KB/Mbps)"),
         ("Tab / Shift+Tab", "Ciclar foco de panel"),
         ("j/k · ↑/↓", "Mover selección de fila"),
@@ -383,7 +398,7 @@ pub fn keymap_activo() -> Vec<(&'static str, &'static str)> {
 
 /// Reducer puro de teclado: muta el modelo y dice qué hacer.
 /// 'q' sale solo en Normal · Esc tiene tabla por modo (Normal sale; Ayuda/Zoom/Filtro/
-/// PausaScrub vuelven a Normal, cada uno con su limpieza) · 'p' pausa · 'a' incluir lo ·
+/// PausaScrub vuelven a Normal, cada uno con su limpieza) · 'p' pausa · 'a' mostrar lo ·
 /// 'u' unidades · '?' abre/cierra el overlay de ayuda · Tab/Shift+Tab ciclan el foco de
 /// panel (y resetean selected_row y filtro) · j/k y ↑/↓ mueven la fila seleccionada del
 /// panel enfocado (sin efecto si el foco es el gráfico) · '/' entra en modo Filtro desde
@@ -741,15 +756,43 @@ mod tests {
     }
 
     #[test]
-    fn throughput_incluye_lo_con_show_all() {
-        let m = LiveModel {
-            show_all: true,
-            samples: vec![sample(0, &[("eth0", 10, 1), ("lo", 5, 5)], &[])],
+    fn la_grafica_y_la_tasa_solo_suman_la_red_fisica() {
+        // `corp0` es una VPN que viaja dentro del Wi-Fi. Ver el loopback en la lista
+        // (`a`) no lo mete en el total.
+        let mut m = LiveModel {
+            samples: vec![sample(
+                0,
+                &[("corp0", 100, 10), ("lo", 5, 5), ("wlp2s0", 105, 11)],
+                &[],
+            )],
             ..Default::default()
         };
-        let (rx, tx) = m.throughput_series();
-        assert_eq!(rx, vec![15]);
-        assert_eq!(tx, vec![6]);
+        m.clases.poner("corp0", Clase::Virtual);
+        for show_all in [false, true] {
+            m.show_all = show_all;
+            assert_eq!(m.throughput_series(), (vec![105], vec![11]));
+            assert_eq!(m.current_rate(), (105, 11));
+        }
+    }
+
+    #[test]
+    fn las_interfaces_fisicas_van_primero_aunque_muevan_menos() {
+        let m = LiveModel {
+            show_all: true,
+            samples: vec![sample(
+                0,
+                &[
+                    ("lo", 900, 900),
+                    ("tun0", 50, 0),
+                    ("wlp2s0", 10, 0),
+                    ("enp3s0", 20, 0),
+                ],
+                &[],
+            )],
+            ..Default::default()
+        };
+        let nombres: Vec<_> = m.iface_rows().into_iter().map(|r| r.0).collect();
+        assert_eq!(nombres, ["enp3s0", "wlp2s0", "tun0", "lo"]);
     }
 
     #[test]

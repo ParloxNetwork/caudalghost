@@ -133,11 +133,7 @@ impl IfaceRow {
                 tx,
             })
             .collect();
-        v.sort_by_key(|f| match f.clase {
-            Clase::Fisica => 0,
-            Clase::Virtual => 1,
-            Clase::Loopback => 2,
-        });
+        v.sort_by_key(|f| f.clase);
         v
     }
 }

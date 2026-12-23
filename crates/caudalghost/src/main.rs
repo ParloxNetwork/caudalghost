@@ -329,7 +329,7 @@ enum Cmd {
         /// Ventana de historia del gráfico en segundos
         #[arg(long, default_value_t = 600)]
         window: u32,
-        /// Incluir loopback (lo)
+        /// Listar también el loopback (tráfico interno; nunca suma)
         #[arg(long)]
         all: bool,
         /// Auto-prueba headless: renderiza un frame y sale (sin TTY)

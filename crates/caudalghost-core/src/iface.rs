@@ -14,8 +14,8 @@ use std::path::Path;
 /// Nombre fijo del loopback en Linux.
 pub const LOOPBACK: &str = "lo";
 
-/// Clase de una interfaz de red.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Clase de una interfaz de red. El orden es el de las listas: primero las físicas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Clase {
     /// Tiene un dispositivo detrás: Ethernet, Wi-Fi, módem, USB, virtio.
