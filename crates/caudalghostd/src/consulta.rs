@@ -102,42 +102,25 @@ impl<'a> Foto<'a> {
         if tramos.is_empty() {
             return Ok(Vec::new());
         }
+        // `:app` va ligado (puede contener comillas) y solo aparece en el SQL si hay filtro.
+        let filtro = if app.is_some() { "AND app = :app" } else { "" };
+        let mut stmt = self
+            .conn
+            .prepare(&tramos::sql("remote, rx, tx", &tramos, filtro))?;
+        let mut acc = match app {
+            Some(a) => sumar_filas(stmt.query(named_params! { ":app": a })?)?,
+            None => sumar_filas(stmt.query([])?)?,
+        };
         // Lo pendiente se suma ANTES de recortar: un host nuevo puede ser de los primeros.
-        let mut nuevos: HashMap<&str, (u64, u64)> = HashMap::new();
         for m in self.minutos(&tramos) {
             for (a, host, rx, tx) in &m.hosts {
                 if app.is_none_or(|x| x == a) {
-                    sumar(nuevos.entry(host).or_default(), (*rx, *tx));
+                    sumar(acc.entry(host.clone()).or_default(), (*rx, *tx));
                 }
             }
         }
-        let mut otros = (0, 0);
-        let mut filas: Vec<(String, (u64, u64))> = Vec::new();
-        // `:app` va ligado (puede contener comillas) y solo aparece en el SQL si hay filtro.
-        let filtro = if app.is_some() { "AND app = :app" } else { "" };
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT remote, SUM(rx), SUM(tx) FROM ({}) GROUP BY remote \
-             ORDER BY SUM(rx)+SUM(tx) DESC",
-            tramos::sql("remote, rx, tx", &tramos, filtro)
-        ))?;
-        let mut leidas = match app {
-            Some(a) => stmt.query(named_params! { ":app": a })?,
-            None => stmt.query([])?,
-        };
-        while let Some(r) = leidas.next()? {
-            let (host, mut suma): (String, (u64, u64)) = (r.get(0)?, (r.get(1)?, r.get(2)?));
-            let nuevo = nuevos.remove(host.as_str());
-            sumar(&mut suma, nuevo.unwrap_or_default());
-            // Llegan de mayor a menor: pasado el tope, solo puede entrar uno que además
-            // tenga algo pendiente. No hace falta traerse los demás.
-            if host != OTROS && (filas.len() < TOPE_HOSTS || nuevo.is_some()) {
-                filas.push((host, suma));
-            } else {
-                sumar(&mut otros, suma);
-            }
-        }
-        sumar(&mut otros, nuevos.remove(OTROS).unwrap_or_default());
-        filas.extend(nuevos.into_iter().map(|(h, s)| (h.to_string(), s)));
+        let mut otros = acc.remove(OTROS).unwrap_or_default();
+        let mut filas: Vec<(String, (u64, u64))> = acc.into_iter().collect();
         let de_mayor_a_menor = |f: &(String, (u64, u64))| Reverse(f.1 .0 + f.1 .1);
         filas.sort_by_key(de_mayor_a_menor);
         for (_, s) in filas.drain(TOPE_HOSTS.min(filas.len())..) {
@@ -188,22 +171,21 @@ impl<'a> Foto<'a> {
         }
         // Se filtra aquí y no después: un servidor con contenedores puede tener cientos de
         // interfaces, y solo cuentan una o dos.
-        let huecos = vec!["?"; suman.len()].join(", ");
+        let huecos = vec!["?"; suman.len()].join("), (");
         let mut stmt = self.conn.prepare(&format!(
-            "WITH suman(iface) AS (VALUES ({})) \
-             SELECT (ts/{b})*{b} AS cubo, SUM(rx), SUM(tx) FROM ({}) GROUP BY cubo",
-            huecos.replace(", ", "), ("),
+            "WITH suman(iface) AS (VALUES ({huecos})) {}",
             tramos::sql(
                 "ts, rx, tx",
                 &tramos,
                 "AND iface IN (SELECT iface FROM suman)"
             )
         ))?;
-        let mut cubos: BTreeMap<i64, (u64, u64)> = stmt
-            .query_map(rusqlite::params_from_iter(&suman), |r| {
-                Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut cubos: BTreeMap<i64, (u64, u64)> = BTreeMap::new();
+        let mut filas = stmt.query(rusqlite::params_from_iter(&suman))?;
+        while let Some(r) = filas.next()? {
+            let cubo = piso(r.get(0)?, b);
+            sumar(cubos.entry(cubo).or_default(), (r.get(1)?, r.get(2)?));
+        }
         for m in self.minutos(&tramos) {
             for (iface, rx, tx) in &m.ifaces {
                 if suman.contains(iface) {
@@ -234,19 +216,16 @@ impl<'a> Foto<'a> {
             return Ok(BTreeMap::new());
         }
         let dim = fam.dim;
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {dim}, SUM(rx), SUM(tx) FROM ({}) GROUP BY {dim}",
-            tramos::sql(&format!("{dim}, rx, tx"), &tramos, "")
-        ))?;
-        let mut acc: BTreeMap<String, (u64, u64)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-            .collect::<Result<_, _>>()?;
+        let mut stmt = self
+            .conn
+            .prepare(&tramos::sql(&format!("{dim}, rx, tx"), &tramos, ""))?;
+        let mut acc = sumar_filas(stmt.query([])?)?;
         for m in self.minutos(&tramos) {
             for (nombre, rx, tx) in (fam.filas)(m) {
                 sumar(acc.entry(nombre.clone()).or_default(), (*rx, *tx));
             }
         }
-        Ok(acc)
+        Ok(acc.into_iter().collect())
     }
 
     /// Nombres de las interfaces con datos en `[start, end)` (o en esas horas). Salen de la
@@ -294,6 +273,24 @@ impl<'a> Foto<'a> {
 fn sumar(acc: &mut (u64, u64), (rx, tx): (u64, u64)) {
     acc.0 += rx;
     acc.1 += tx;
+}
+
+/// Suma filas `(nombre, rx, tx)` por nombre, según llegan. Con un `GROUP BY`, SQLite las
+/// ordenaría antes (un mes de un servidor son millones), en un archivo temporal.
+fn sumar_filas(mut filas: rusqlite::Rows) -> rusqlite::Result<HashMap<String, (u64, u64)>> {
+    let mut acc: HashMap<String, (u64, u64)> = HashMap::new();
+    while let Some(r) = filas.next()? {
+        let nombre = r.get_ref(0)?.as_str()?;
+        let suma = (r.get(1)?, r.get(2)?);
+        // Los nombres se repiten mucho: solo se copia el que aún no estaba.
+        match acc.get_mut(nombre) {
+            Some(e) => sumar(e, suma),
+            None => {
+                acc.insert(nombre.to_string(), suma);
+            }
+        }
+    }
+    Ok(acc)
 }
 
 #[cfg(test)]

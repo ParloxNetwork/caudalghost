@@ -72,19 +72,21 @@ fn agregar(
 /// Como el resto, pero volviendo a aplicar el tope de hosts por app en cada cubo.
 fn agregar_hosts(tx: &Transaction, n: &Nivel, desde: i64, hasta: i64) -> rusqlite::Result<()> {
     let Nivel { de, a, gran, .. } = n;
+    // Salen por orden de `ts`, que es como están guardadas: basta con ir sumando.
     let mut stmt = tx.prepare(&format!(
-        "SELECT (ts / {gran}) * {gran} AS cubo, app, remote, SUM(rx), SUM(tx)
-           FROM {de} WHERE ts >= ?1 AND ts < ?2 GROUP BY cubo, app, remote ORDER BY cubo"
+        "SELECT ts, app, remote, rx, tx FROM {de} WHERE ts >= ?1 AND ts < ?2 ORDER BY ts"
     ))?;
     let mut filas = stmt.query(params![desde, hasta])?;
     let mut acc: HashMap<(String, String), (u64, u64)> = HashMap::new();
     let mut actual = None;
     while let Some(r) = filas.next()? {
-        let cubo: i64 = r.get(0)?;
+        let cubo = piso(r.get(0)?, *gran);
         if let Some(anterior) = actual.replace(cubo).filter(|c| *c != cubo) {
             poner_hosts(tx, a, anterior, std::mem::take(&mut acc))?;
         }
-        acc.insert((r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?));
+        let e = acc.entry((r.get(1)?, r.get(2)?)).or_default();
+        e.0 += r.get::<_, u64>(3)?;
+        e.1 += r.get::<_, u64>(4)?;
     }
     match actual {
         Some(ultimo) => poner_hosts(tx, a, ultimo, acc),
