@@ -6,6 +6,20 @@ export function smoothNow(latestTs: number, elapsedSec: number, lead: number): n
   return latestTs + Math.min(Math.max(elapsedSec, 0), lead);
 }
 
+/** Ancho de la ventana en vivo: lo que abarcan 60 muestras a una por segundo. */
+export const FLOW_SECS = 59;
+
+/**
+ * Rango visible del eje X, `elapsedSec` segundos después de que llegara la última muestra.
+ * El ancho es fijo aunque aún no haya datos para llenarlo: van entrando por la derecha. Si
+ * dependiera de los datos, cada muestra nueva lo ensancharía y el gráfico entero saltaría
+ * hacia atrás una vez por segundo hasta completar el minuto.
+ */
+export function flowRange(latestTs: number, elapsedSec: number, lead = 1.25): { min: number; max: number } {
+  const max = smoothNow(latestTs, elapsedSec, lead);
+  return { min: max - FLOW_SECS, max };
+}
+
 /** Posiciones de tick en offsets fijos desde `max` ("ahora"), ascendente, dentro de [min,max]. */
 export function liveTicks(min: number, max: number, stepSec = 15): number[] {
   const out: number[] = [];

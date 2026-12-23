@@ -97,12 +97,13 @@
   .offline code { font-family: var(--cg-font-mono); font-size: 12px; background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 5px; padding: 1px 6px; }
   .offline .retry { margin-top: 4px; font: inherit; font-size: 13px; color: var(--cg-text); background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 7px; padding: 6px 16px; cursor: pointer; }
   .offline .retry:hover { border-color: var(--cg-text-tertiary); }
-  .hero { display: flex; flex-direction: column; gap: 6px; }
+  .hero { position: relative; display: flex; flex-direction: column; gap: 6px; }
   .hd { display: flex; align-items: baseline; justify-content: space-between; }
   .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); }
   .rate { font-family: var(--cg-font-mono); font-variant-numeric: tabular-nums; font-size: 15px; display: flex; gap: 18px; }
   .rate .rx { color: var(--cg-rx-live); } .rate .tx { color: var(--cg-tx); }
-  .hint { font-size: 11px; color: var(--cg-text-tertiary); margin: 0; }
+  /* Encima del gráfico, en la zona aún vacía: así no empuja los paneles al aparecer o irse. */
+  .hint { position: absolute; left: 96px; top: 50%; font-size: 11px; color: var(--cg-text-tertiary); margin: 0; pointer-events: none; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
   @media (max-width: 680px) { .grid { grid-template-columns: 1fr; } }
   .hosts { background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 10px; padding: 12px 14px; }

@@ -5,7 +5,7 @@
   import { formatUnits, type UnitMode } from './format';
   import { chooseTier, fmtFine, fmtCoarse, coarseMidpoints, fineAxisLabels } from './axis-time';
   import { clampTooltip } from './chart-geom';
-  import { liveTicks, liveLabel, smoothNow } from './live-axis';
+  import { liveTicks, liveLabel, flowRange } from './live-axis';
 
   let { ts, rx, tx, units, interactive = false, xmin = undefined, xmax = undefined, flow = false }:
     { ts: number[]; rx: number[]; tx: number[]; units: UnitMode; interactive?: boolean; xmin?: number; xmax?: number; flow?: boolean } = $props();
@@ -15,7 +15,6 @@
   let plot: uPlot | undefined;
   let latestTs = 0;
   let arrivalPerf = 0;
-  let flowW = 60;
   let rafId = 0;
   const reducedMotion = () =>
     typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -152,8 +151,7 @@
     if (flow && !reducedMotion()) {
       const tick = () => {
         if (plot && latestTs) {
-          const now = smoothNow(latestTs, (performance.now() - arrivalPerf) / 1000, 1.25);
-          plot.setScale('x', { min: now - flowW, max: now });
+          plot.setScale('x', flowRange(latestTs, (performance.now() - arrivalPerf) / 1000));
         }
         rafId = requestAnimationFrame(tick);
       };
@@ -167,8 +165,7 @@
     void ts; void rx; void tx; void xmin; void xmax; void flow;
     if (!plot) return;
     const pinned = interactive && xmin != null && xmax != null && xmax > xmin;
-    const flowing = flow && !reducedMotion();
-    plot.setData(makeData(), !(pinned || flowing)); // pinned/flowing: no auto-rescale
+    plot.setData(makeData(), !(pinned || flow)); // pinned/flow: no auto-rescale
     if (pinned) {
       const lo = xmin as number;
       const hi = xmax as number;
@@ -179,10 +176,11 @@
       const right = last > lo ? Math.min(hi, last) : hi;
       plot.setScale('x', { min: lo, max: right });
     }
-    if (flowing && ts.length) {
+    if (flow && ts.length) {
       latestTs = ts[ts.length - 1];
       arrivalPerf = performance.now();
-      flowW = ts.length > 1 ? ts[ts.length - 1] - ts[0] : 60;
+      // Sin animaciones no hay rAF que mueva la ventana: un paso por muestra, mismo ancho.
+      if (reducedMotion()) plot.setScale('x', flowRange(latestTs, 0));
     }
   });
 </script>
