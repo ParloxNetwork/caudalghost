@@ -2,15 +2,34 @@ export interface SeriePoint { ts: number; rx: number; tx: number; }
 export interface TotalRow { iface: string; rx: number; tx: number; }
 export interface AppRow { app: string; rx: number; tx: number; }
 
-/** Totales del rango (suma de las filas por interfaz). */
-export function historyTotals(total: TotalRow[]) {
-  return total.reduce((a, r) => ({ rx: a.rx + r.rx, tx: a.tx + r.tx }), { rx: 0, tx: 0 });
+/** Fila de un desglose. `suma: false` = se lista, pero no cuenta en el total. */
+export interface Item { name: string; rx: number; tx: number; suma?: boolean; }
+
+/**
+ * Las `limit` filas con más tráfico y su % sobre TODO el rango (no solo sobre las visibles).
+ * Las que no suman van al final y sin porcentaje.
+ */
+export function withPct(items: Item[], limit = 10) {
+  const suma = (r: Item) => r.suma !== false;
+  const peso = (r: Item) => r.rx + r.tx;
+  const total = items.filter(suma).reduce((s, r) => s + peso(r), 0);
+  return [...items]
+    .sort((a, b) => Number(suma(b)) - Number(suma(a)) || peso(b) - peso(a))
+    .slice(0, limit)
+    .map((r) => ({ ...r, pct: !suma(r) ? null : total > 0 ? (peso(r) / total) * 100 : 0 }));
 }
 
+/** Interfaces como filas de desglose; el loopback solo con `showAll`. */
+export const ifaceItems = (total: TotalRow[], suman: string[], showAll: boolean): Item[] =>
+  total.filter((t) => showAll || t.iface !== 'lo')
+    .map((t) => ({ name: t.iface, rx: t.rx, tx: t.tx, suma: suman.includes(t.iface) }));
+
 /** Vacía las listas del estado histórico in-place (para no dejar datos stale al cambiar de rango). */
-export function resetHistory(h: { series: unknown[]; total: unknown[]; apps: unknown[]; hosts: unknown[] }): void {
+export function resetHistory(h: { series: unknown[]; total: unknown[]; suman: string[]; red: { rx: number; tx: number }; apps: unknown[]; hosts: unknown[] }): void {
   h.series = [];
   h.total = [];
+  h.suman = [];
+  h.red = { rx: 0, tx: 0 };
   h.apps = [];
   h.hosts = [];
 }

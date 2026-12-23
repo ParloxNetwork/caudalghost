@@ -8,13 +8,23 @@ pub fn socket() -> PathBuf {
     paths::resolve_client_socket()
 }
 
+/// Serie del caudal, con los días en hora local (la misma función que usa la CLI).
+pub fn serie(
+    start: i64,
+    end: i64,
+    bucket: Bucket,
+    ahora: &jiff::ZonedDateTime,
+) -> Result<Response, String> {
+    client::serie(&socket(), start, end, bucket, ahora).map_err(|e| e.to_string())
+}
+
 /// Resuelve un token de rango a (start, end, bucket) para la consulta histórica.
 pub fn history_window(
     rango: &str,
     now: &jiff::ZonedDateTime,
 ) -> anyhow::Result<(i64, i64, Bucket)> {
     let w = range::resolve(rango, now).map_err(anyhow::Error::msg)?;
-    let bucket = range::pick_bucket(w.start, w.end, w.end);
+    let bucket = range::pick_bucket(w.start, w.end, now.timestamp().as_second());
     Ok((w.start, w.end, bucket))
 }
 
@@ -69,6 +79,17 @@ mod tests {
         let (s, e, b) = history_window("7d", &now).unwrap();
         assert!(e > s);
         assert_eq!(b, Bucket::Hour); // 7 días → cubo hora
+    }
+
+    #[test]
+    fn el_cubo_depende_de_la_antiguedad_real_del_rango() {
+        // De un día de hace casi tres años solo queda el total diario: pedir horas
+        // daba error en vez de enseñar lo que hay.
+        let now: jiff::ZonedDateTime = "2026-12-23T12:00:00-05:00[-05:00]".parse().unwrap();
+        let (_, _, b) = history_window("dia:2024-01-10", &now).unwrap();
+        assert_eq!(b, Bucket::Day);
+        let (_, _, b) = history_window("dia:2026-12-01", &now).unwrap();
+        assert_eq!(b, Bucket::Hour);
     }
 
     #[test]

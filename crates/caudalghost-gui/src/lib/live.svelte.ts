@@ -6,13 +6,13 @@ import type { UnitMode } from './format';
 /** Por qué no responde el daemon (espeja ipc::ConnReason del backend). */
 export type ConnReason = 'ok' | 'down' | 'denied' | 'other';
 
-interface LiveUpdate { connected: boolean; ebpf: boolean; version: string; samples: Sample[]; iface_ips: Record<string, string>; reason: ConnReason; }
+interface LiveUpdate { connected: boolean; ebpf: boolean; version: string; samples: Sample[]; suman: string[]; iface_ips: Record<string, string>; reason: ConnReason; }
 
 export type { UnitMode };
 
 export const live = $state({
   connected: false, ebpf: false, version: '',
-  samples: [] as Sample[], ifaceIps: {} as Record<string, string>,
+  samples: [] as Sample[], suman: [] as string[], ifaceIps: {} as Record<string, string>,
   units: 'binary' as UnitMode, paused: false, showAll: false,
   reason: 'other' as ConnReason,
 });
@@ -23,7 +23,7 @@ export function toggleShowAll() { live.showAll = !live.showAll; }
 
 function apply(p: LiveUpdate) {
   live.connected = p.connected; live.ebpf = p.ebpf; live.version = p.version;
-  live.samples = p.samples; live.ifaceIps = p.iface_ips ?? {};
+  live.samples = p.samples; live.suman = p.suman ?? []; live.ifaceIps = p.iface_ips ?? {};
   live.reason = p.reason ?? 'other';
 }
 

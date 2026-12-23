@@ -4,12 +4,11 @@
   import HistoryBreakdown from '#lib/HistoryBreakdown.svelte';
   import HostsBreakdown from '#lib/HostsBreakdown.svelte';
   import Chart from '#lib/Chart.svelte';
-  import { history, loadHistory, historyTotals, RANGES } from '#lib/history.svelte.ts';
+  import { history, loadHistory, RANGES } from '#lib/history.svelte.ts';
   import { live } from '#lib/live.svelte.ts';
   import { formatUnits } from '#lib/format.ts';
   import { prettyRangeLabel } from '#lib/history-derive.ts';
 
-  const totals = $derived(historyTotals(history.total));
   const rangeLabel = $derived(prettyRangeLabel(history.range, RANGES));
   const ts = $derived(history.series.map((p) => p.ts));
   const rx = $derived(history.series.map((p) => p.rx));
@@ -27,7 +26,7 @@
       <span class="err">No pude leer ese rango: {history.error}</span>
     {:else}
       <span class="rng">{rangeLabel}</span>
-      <span class="tot"><span class="rx">↓ {formatUnits(totals.rx, live.units)}</span><span class="tx">↑ {formatUnits(totals.tx, live.units)}</span></span>
+      <span class="tot"><span class="rx">↓ {formatUnits(history.red.rx, live.units)}</span><span class="tx">↑ {formatUnits(history.red.tx, live.units)}</span></span>
     {/if}
   </div>
   {#if history.series.length === 0 && !history.loading && !history.error}
