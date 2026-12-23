@@ -2,12 +2,15 @@
   import { live } from '#lib/live.svelte.ts';
   import { topApps, perSecond } from '#lib/live-derive.ts';
   import { formatUnits } from '#lib/format.ts';
-  const apps = $derived(perSecond(topApps(live.samples), live.secs));
-  const max = $derived(Math.max(...apps.map((a) => a.rx + a.tx)) || 1);
+  import { valor } from '#lib/orden.ts';
+  import Orden from '#lib/Orden.svelte';
+  import { orden } from '#lib/orden.svelte.ts';
+  const apps = $derived(perSecond(topApps(live.samples, orden.apps), live.secs));
+  const max = $derived(Math.max(...apps.map((a) => valor(a, orden.apps.campo))) || 1);
 </script>
 
 <section class="panel">
-  <div class="lbl">top apps · ahora</div>
+  <div class="cab"><span class="lbl">top apps · ahora</span><Orden bind:orden={orden.apps} de="las apps" /></div>
   {#if !live.ebpf}
     <p class="warn">Sin eBPF no puedo ver qué app consume. Arranca el daemon con privilegios (sudo) y volverán a aparecer.</p>
   {:else if apps.length === 0}
@@ -17,7 +20,7 @@
       {#each apps as a, i (a.app)}
         <div class="row" class:first={i === 0}>
           <span class="nm">{a.app}</span>
-          <span class="bar"><i style="width:{((a.rx + a.tx) / max) * 100}%"></i></span>
+          <span class="bar"><i style="width:{(valor(a, orden.apps.campo) / max) * 100}%"></i></span>
           <span class="v rx">↓ {formatUnits(a.rx, live.units)}/s</span>
           <span class="v tx">↑ {formatUnits(a.tx, live.units)}/s</span>
         </div>
@@ -28,7 +31,8 @@
 
 <style>
   .panel { background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
-  .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); margin-bottom: 8px; }
+  .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); }
+  .cab { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   .warn { color: var(--cg-warn); font-size: 12px; line-height: 1.4; }
   .empty { color: var(--cg-text-tertiary); font-size: 12px; }
   .rows { display: flex; flex-direction: column; gap: 3px; }

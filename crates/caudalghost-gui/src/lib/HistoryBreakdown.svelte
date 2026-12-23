@@ -3,20 +3,22 @@
   import { live } from '#lib/live.svelte.ts';
   import { formatUnits } from '#lib/format.ts';
   import { withPct, ifaceItems } from '#lib/history-derive.ts';
+  import Orden from '#lib/Orden.svelte';
+  import { orden } from '#lib/orden.svelte.ts';
 
   const CAT = ['var(--cg-cat-1)', 'var(--cg-cat-2)', 'var(--cg-cat-3)', 'var(--cg-cat-4)', 'var(--cg-cat-5)'];
   const catColor = (i: number) => (i < CAT.length ? CAT[i] : 'var(--cg-cat-other)');
 
-  const apps = $derived(withPct(history.apps.map((a) => ({ name: a.app, rx: a.rx, tx: a.tx }))));
+  const apps = $derived(withPct(history.apps.map((a) => ({ name: a.app, rx: a.rx, tx: a.tx })), 10, orden.histApps));
   // Interfaces del histórico: sin recorte (ilimitadas). Apps sí al top 10.
-  const ifaces = $derived(withPct(ifaceItems(history.total, history.suman, live.showAll), Infinity));
+  const ifaces = $derived(withPct(ifaceItems(history.total, history.suman, live.showAll), Infinity, orden.histIfaces));
   // Lo que mueven las apps que no caben en la lista: así los % visibles y este suman 100.
   const restoPct = $derived(100 - apps.reduce((s, a) => s + (a.pct ?? 0), 0));
 </script>
 
 <div class="grid">
   <section class="panel">
-    <div class="lbl">apps · histórico</div>
+    <div class="cab"><span class="lbl">apps · histórico</span><Orden bind:orden={orden.histApps} de="las apps" /></div>
     {#if apps.length > 0}
       <div class="stack">{#each apps as a, i (a.name)}<i style="background:{catColor(i)};width:{a.pct}%"></i>{/each}</div>
       {#each apps as a, i (a.name)}
@@ -30,7 +32,7 @@
     {/if}
   </section>
   <section class="panel">
-    <div class="lbl">interfaces · histórico</div>
+    <div class="cab"><span class="lbl">interfaces · histórico</span><Orden bind:orden={orden.histIfaces} de="las interfaces" /></div>
     {#if ifaces.length === 0}
       <p class="empty">Sin datos en este rango.</p>
     {:else}
@@ -47,7 +49,8 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
   @media (max-width: 680px) { .grid { grid-template-columns: 1fr; } }
   .panel { background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
-  .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); margin-bottom: 8px; }
+  .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); }
+  .cab { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   .warn { color: var(--cg-warn); font-size: 12px; line-height: 1.4; }
   .empty { color: var(--cg-text-tertiary); font-size: 12px; }
   .stack { display: flex; background: var(--cg-bg); height: 7px; border-radius: 4px; overflow: hidden; margin-bottom: 9px; }

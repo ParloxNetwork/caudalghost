@@ -1,3 +1,5 @@
+import { ORDEN, ordenar, valor } from './orden';
+
 export interface SeriePoint { ts: number; rx: number; tx: number; }
 export interface TotalRow { iface: string; rx: number; tx: number; }
 export interface AppRow { app: string; rx: number; tx: number; }
@@ -6,15 +8,15 @@ export interface AppRow { app: string; rx: number; tx: number; }
 export interface Item { name: string; rx: number; tx: number; suma?: boolean; }
 
 /**
- * Las `limit` filas con más tráfico y su % sobre TODO el rango (no solo sobre las visibles).
+ * Las `limit` primeras filas en el orden pedido, con su % sobre TODO el rango (no solo sobre
+ * las visibles). El % es del mismo dato por el que se ordena: por subida, el de la subida.
  * Las que no suman van al final y sin porcentaje.
  */
-export function withPct(items: Item[], limit = 10) {
+export function withPct(items: Item[], limit = 10, orden = ORDEN) {
   const suma = (r: Item) => r.suma !== false;
-  const peso = (r: Item) => r.rx + r.tx;
+  const peso = (r: Item) => valor(r, orden.campo);
   const total = items.filter(suma).reduce((s, r) => s + peso(r), 0);
-  return [...items]
-    .sort((a, b) => Number(suma(b)) - Number(suma(a)) || peso(b) - peso(a))
+  return ordenar(items, orden)
     .slice(0, limit)
     .map((r) => ({ ...r, pct: !suma(r) ? null : total > 0 ? (peso(r) / total) * 100 : 0 }));
 }

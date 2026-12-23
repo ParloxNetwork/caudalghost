@@ -3,16 +3,18 @@
   import { live } from '#lib/live.svelte.ts';
   import { formatUnits } from '#lib/format.ts';
   import { withPct } from '#lib/history-derive.ts';
+  import Orden from '#lib/Orden.svelte';
+  import { orden } from '#lib/orden.svelte.ts';
 
   const CAT = ['var(--cg-cat-1)', 'var(--cg-cat-2)', 'var(--cg-cat-3)', 'var(--cg-cat-4)', 'var(--cg-cat-5)'];
   const catColor = (i: number) => (i < CAT.length ? CAT[i] : 'var(--cg-cat-other)');
 
-  const hosts = $derived(withPct(history.hosts.map((h) => ({ name: h.host, rx: h.rx, tx: h.tx }))));
+  const hosts = $derived(withPct(history.hosts.map((h) => ({ name: h.host, rx: h.rx, tx: h.tx })), 10, orden.histHosts));
   const restoPct = $derived(100 - hosts.reduce((s, h) => s + (h.pct ?? 0), 0));
 </script>
 
 <section class="panel">
-  <div class="lbl">Hosts · histórico{history.hostsAprox ? ' · aproximado' : ''}</div>
+  <div class="cab"><span class="lbl">Hosts · histórico{history.hostsAprox ? ' · aproximado' : ''}</span><Orden bind:orden={orden.histHosts} de="los hosts" /></div>
   {#if hosts.length > 0}
     <div class="stack">{#each hosts as h, i (h.name)}<i style="background:{catColor(i)};width:{h.pct}%"></i>{/each}</div>
     {#each hosts as h, i (h.name)}
@@ -29,7 +31,8 @@
 
 <style>
   .panel { background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
-  .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); margin-bottom: 8px; }
+  .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); }
+  .cab { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   .warn { color: var(--cg-warn); font-size: 12px; line-height: 1.4; }
   .empty { color: var(--cg-text-tertiary); font-size: 12px; }
   .stack { display: flex; background: var(--cg-bg); height: 7px; border-radius: 4px; overflow: hidden; margin-bottom: 9px; }

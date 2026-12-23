@@ -9,10 +9,12 @@
   import HistoryView from '#lib/HistoryView.svelte';
   import { throughputSeries, currentRate, topHosts, perSecond } from '#lib/live-derive.ts';
   import { formatUnits } from '#lib/format.ts';
+  import Orden from '#lib/Orden.svelte';
+  import { orden } from '#lib/orden.svelte.ts';
 
   const series = $derived(throughputSeries(live.samples, live.suman));
   const rate = $derived(currentRate(live.samples, live.suman));
-  const hosts = $derived(perSecond(topHosts(live.samples), live.secs));
+  const hosts = $derived(perSecond(topHosts(live.samples, orden.hosts), live.secs));
 
   // Tras unos segundos sin contacto, dejamos de decir "sigo reintentando" y
   // pasamos a un aviso accionable según la causa. Un parpadeo breve no alarma.
@@ -73,7 +75,7 @@
         </section>
         {#if hosts.length > 0}
           <section class="hosts">
-            <span class="lbl">Hosts · ahora</span>
+            <div class="cab"><span class="lbl">Hosts · ahora</span><Orden bind:orden={orden.hosts} de="los hosts" /></div>
             <div class="hlist">
               {#each hosts as h (h.host)}
                 <div class="hrow"><span class="hn">{h.host}</span><span class="hv rx">↓ {formatUnits(h.rx, live.units)}/s</span><span class="hv tx">↑ {formatUnits(h.tx, live.units)}/s</span></div>
@@ -97,17 +99,19 @@
   .offline code { font-family: var(--cg-font-mono); font-size: 12px; background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 5px; padding: 1px 6px; }
   .offline .retry { margin-top: 4px; font: inherit; font-size: 13px; color: var(--cg-text); background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 7px; padding: 6px 16px; cursor: pointer; }
   .offline .retry:hover { border-color: var(--cg-text-tertiary); }
-  .hero { display: flex; flex-direction: column; gap: 6px; }
+  .hero { position: relative; display: flex; flex-direction: column; gap: 6px; }
   .hd { display: flex; align-items: baseline; justify-content: space-between; }
   .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); }
   .rate { font-family: var(--cg-font-mono); font-variant-numeric: tabular-nums; font-size: 15px; display: flex; gap: 18px; }
   .rate .rx { color: var(--cg-rx-live); } .rate .tx { color: var(--cg-tx); }
-  .hint { font-size: 11px; color: var(--cg-text-tertiary); margin: 0; }
+  /* Encima del gráfico, en la zona aún vacía: así no empuja los paneles al aparecer o irse. */
+  .hint { position: absolute; left: 96px; top: 50%; font-size: 11px; color: var(--cg-text-tertiary); margin: 0; pointer-events: none; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
   @media (max-width: 680px) { .grid { grid-template-columns: 1fr; } }
   .hosts { background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 10px; padding: 12px 14px; }
   .hosts .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); }
-  .hlist { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+  .cab { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .hlist { display: flex; flex-direction: column; gap: 2px; }
   .hrow { display: grid; grid-template-columns: 1fr auto auto; align-items: baseline; gap: 12px; }
   .hn { font-family: var(--cg-font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hv { font-family: var(--cg-font-mono); font-variant-numeric: tabular-nums; font-size: 11px; }
