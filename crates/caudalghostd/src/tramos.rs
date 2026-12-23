@@ -21,15 +21,22 @@ pub struct Capas {
     /// Dónde se guardan sus `Marcas` (claves de la tabla `meta`).
     pub marca_hora: &'static str,
     pub marca_dia: &'static str,
+    pub poda_minuto: &'static str,
+    pub poda_hora: &'static str,
 }
 
-/// Hasta dónde está agregada cada capa: antes de `hora`, la tabla de horas está completa;
-/// antes de `dia`, la de días. Es lo único que lo dice de verdad: el reloj puede saltar, y la
-/// agregación, retrasarse.
+/// Qué hay de verdad en cada capa. No se puede deducir del reloj: puede saltar, y la
+/// agregación y la poda, retrasarse.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Marcas {
+    /// Antes de aquí, la tabla de horas está completa.
     pub hora: i64,
+    /// Y antes de aquí, la de días.
     pub dia: i64,
+    /// Antes de aquí se han borrado minutos.
+    pub sin_minutos: i64,
+    /// Y antes de aquí, horas.
+    pub sin_horas: i64,
 }
 
 /// Un paso de la agregación: los cubos de `gran` segundos de `a` salen de sumar `de`.
@@ -81,23 +88,33 @@ impl Capas {
         ]
     }
 
-    /// Primer instante con minutos guardados. Cae en hora exacta: así la hora que
-    /// queda partida por la retención conserva TODOS sus minutos.
-    pub fn minutos_desde(&self, now: i64) -> i64 {
+    /// Los minutos de antes de aquí sobran. Cae en hora exacta: así la hora que queda
+    /// partida por la retención conserva TODOS sus minutos.
+    pub fn sobran_minutos(&self, now: i64) -> i64 {
         piso(now - self.ret_minuto, HORA)
     }
 
-    /// Primer instante con horas guardadas. Cae en día UTC exacto, por lo mismo.
-    pub fn horas_desde(&self, now: i64) -> i64 {
+    /// Las horas de antes de aquí sobran. Cae en día UTC exacto, por lo mismo.
+    pub fn sobran_horas(&self, now: i64) -> i64 {
         piso(now - self.ret_hora, DIA)
+    }
+
+    /// Primer instante del que quedan todos los minutos.
+    fn minutos_desde(&self, now: i64, marcas: Marcas) -> i64 {
+        self.sobran_minutos(now).max(marcas.sin_minutos)
+    }
+
+    /// Primer instante del que quedan todas las horas.
+    fn horas_desde(&self, now: i64, marcas: Marcas) -> i64 {
+        self.sobran_horas(now).max(marcas.sin_horas)
     }
 
     /// Dónde cae de verdad un corte: exacto mientras hay minutos; si no, en la hora o
     /// el día UTC más cercano, que es lo más fino que se conserva.
-    fn corte(&self, t: i64, now: i64) -> i64 {
-        if t >= self.minutos_desde(now) {
+    fn corte(&self, t: i64, now: i64, marcas: Marcas) -> i64 {
+        if t >= self.minutos_desde(now, marcas) {
             t
-        } else if t >= self.horas_desde(now) {
+        } else if t >= self.horas_desde(now, marcas) {
             cercano(t, HORA)
         } else {
             cercano(t, DIA)
@@ -106,18 +123,18 @@ impl Capas {
 
     /// Reparte `[start, end)` en tramos contiguos, de la capa más gruesa a la más fina.
     pub fn repartir(&self, start: i64, end: i64, now: i64, marcas: Marcas) -> Vec<Tramo> {
-        let (a, b) = (self.corte(start, now), self.corte(end, now));
+        let (a, b) = (self.corte(start, now, marcas), self.corte(end, now, marcas));
         if start >= end || a >= b {
             return Vec::new();
         }
         // Cada capa llega hasta donde está completa, y la siguiente, más fina, continúa
         // desde ese mismo punto. Eso lo dice la marca, no el reloj.
-        let fin_hora = if a >= self.minutos_desde(now) {
+        let fin_hora = if a >= self.minutos_desde(now, marcas) {
             a // aún hay minutos de todo el rango: es lo más exacto
         } else {
             piso(b, HORA).min(marcas.hora).max(a)
         };
-        let fin_dia = if a >= self.horas_desde(now) {
+        let fin_dia = if a >= self.horas_desde(now, marcas) {
             a
         } else {
             piso(fin_hora, DIA).min(marcas.dia).max(a)
@@ -168,6 +185,8 @@ mod tests {
         ret_hora: 730 * DIA,
         marca_hora: "mh",
         marca_dia: "md",
+        poda_minuto: "pm",
+        poda_hora: "ph",
     };
     /// 2026-06-10 15:23:41 UTC: ni hora ni día exactos.
     const NOW: i64 = 1_781_105_021;
@@ -175,6 +194,8 @@ mod tests {
     const AL_DIA: Marcas = Marcas {
         hora: NOW / HORA * HORA,
         dia: NOW / DIA * DIA,
+        sin_minutos: 0,
+        sin_horas: 0,
     };
 
     fn t(tabla: &'static str, gran: i64, desde: i64, hasta: i64) -> Tramo {
@@ -256,8 +277,8 @@ mod tests {
                 assert!(x.desde < x.hasta, "tramo vacío: {r:?}");
                 // Cada tabla solo se consulta donde conserva datos y ya está completa.
                 let (min, max) = match x.tabla {
-                    "m" => (C.minutos_desde(NOW), i64::MAX),
-                    "h" => (C.horas_desde(NOW), piso(NOW, HORA)),
+                    "m" => (C.sobran_minutos(NOW), i64::MAX),
+                    "h" => (C.sobran_horas(NOW), piso(NOW, HORA)),
                     _ => (i64::MIN, piso(NOW, DIA)),
                 };
                 assert!(
@@ -281,8 +302,8 @@ mod tests {
         // también junto a los límites de retención (donde cambia la precisión).
         let mut azar = Azar(7);
         let limites = [
-            C.minutos_desde(NOW),
-            C.horas_desde(NOW),
+            C.sobran_minutos(NOW),
+            C.sobran_horas(NOW),
             NOW - C.ret_minuto,
             NOW - C.ret_hora,
         ];
@@ -310,7 +331,16 @@ mod tests {
         // se ha cerrado: esas horas solo existen como minutos.
         let (dia, hora) = (AL_DIA.dia - DIA, AL_DIA.hora - 3 * HORA);
         assert_eq!(
-            C.repartir(0, NOW, NOW, Marcas { hora, dia }),
+            C.repartir(
+                0,
+                NOW,
+                NOW,
+                Marcas {
+                    hora,
+                    dia,
+                    ..AL_DIA
+                }
+            ),
             [
                 t("d", DIA, 0, dia),
                 t("h", HORA, dia, hora),
@@ -331,6 +361,7 @@ mod tests {
         let futuro = Marcas {
             hora: AL_DIA.hora + 900 * DIA,
             dia: AL_DIA.dia + 900 * DIA,
+            ..AL_DIA
         };
         assert_eq!(
             C.repartir(0, i64::MAX, NOW, futuro),
@@ -348,6 +379,36 @@ mod tests {
     }
 
     #[test]
+    fn de_lo_que_ya_se_borro_se_lee_la_capa_siguiente() {
+        // Con el reloj adelantado se podó lo de esta mañana. Al volver a la hora buena, sus
+        // horas siguen ahí; los minutos solo existen desde entonces.
+        let hora = AL_DIA.hora;
+        let marcas = Marcas {
+            hora: hora + 8 * DIA,
+            dia: AL_DIA.dia + 8 * DIA,
+            sin_minutos: hora,
+            sin_horas: 0,
+        };
+        assert_eq!(
+            C.repartir(AL_DIA.dia, NOW, NOW, marcas),
+            [t("h", HORA, AL_DIA.dia, hora), t("m", 60, hora, NOW)]
+        );
+        assert_eq!(
+            C.repartir(NOW - 600, NOW, NOW, marcas),
+            [t("m", 60, NOW - 600, NOW)],
+            "lo nuevo, al minuto"
+        );
+        let sin_horas = Marcas {
+            sin_horas: AL_DIA.dia,
+            ..marcas
+        };
+        assert_eq!(
+            C.repartir(AL_DIA.dia - DIA, NOW, NOW, sin_horas)[0],
+            t("d", DIA, AL_DIA.dia - DIA, AL_DIA.dia)
+        );
+    }
+
+    #[test]
     fn los_tramos_siguen_siendo_contiguos_con_cualquier_marca() {
         let mut azar = Azar(23);
         for _ in 0..5_000 {
@@ -356,6 +417,7 @@ mod tests {
             let marcas = Marcas {
                 hora: piso(NOW + 30 * DIA - azar.hasta(1_300 * DIA), HORA),
                 dia: piso(NOW + 30 * DIA - azar.hasta(1_300 * DIA), DIA),
+                ..AL_DIA
             };
             let r = C.repartir(start, end, NOW, marcas);
             let normal = C.repartir(start, end, NOW, AL_DIA);

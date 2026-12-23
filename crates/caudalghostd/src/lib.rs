@@ -101,7 +101,7 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
             }
             Err(e) => {
                 eprintln!(
-                    "caudalghostd: eBPF no disponible ({e}); modo solo-interfaz. \
+                    "caudalghostd: eBPF no disponible ({e:#}); modo solo-interfaz. \
                      Ejecuta con privilegios (CAP_BPF+CAP_PERFMON o root) para atribución por app."
                 );
                 None
@@ -180,6 +180,7 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
     // Refresco del ACL cada ~5 s (capta logins/logouts nuevos).
     let acl_every = Duration::from_secs(5);
     let mut last_acl = std::time::Instant::now();
+    let mut sensor_fallando = false;
 
     while !stop.load(Ordering::Relaxed) {
         match collector::read_counters(&opts.sysfs) {
@@ -188,9 +189,16 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
                 let leido = sensor.as_mut().map(|s| s.paso(&opts.sysfs, &ifaces));
                 d.tick(counters, api::epoch_now());
                 match leido {
-                    Some(Ok(Some(reparto))) => d.ingerir(reparto),
-                    Some(Err(e)) => eprintln!("caudalghostd: error leyendo el sensor: {e:#}"),
-                    Some(Ok(None)) | None => {}
+                    Some(Ok(Some(reparto))) => {
+                        d.ingerir(reparto);
+                        sensor_fallando = false;
+                    }
+                    // Lo no leído sigue en el sensor: se recoge cuando se pueda.
+                    Some(Err(e)) if !sensor_fallando => {
+                        eprintln!("caudalghostd: no pude leer el sensor ({e:#}); lo reintento");
+                        sensor_fallando = true;
+                    }
+                    _ => {}
                 }
             }
             Err(e) => eprintln!("caudalghostd: error leyendo sysfs: {e}"),
@@ -231,7 +239,6 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
         Some(Err(e)) => eprintln!("caudalghostd: error leyendo el sensor al apagar: {e:#}"),
         None => {}
     }
-    d.terminar()?; // no perder el minuto en curso al apagar
     let _ = std::fs::remove_file(&socket_path);
-    Ok(())
+    d.terminar() // no perder el minuto en curso al apagar
 }

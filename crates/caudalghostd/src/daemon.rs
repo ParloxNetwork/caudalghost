@@ -135,7 +135,14 @@ impl Daemon {
         // Primero se cierra: al hacerlo, SQLite toca sus archivos por el nombre, y después
         // ese nombre es de la nueva.
         self.conn = None;
-        self.estrenar(storage::reemplazar(&self.ruta, &motivo)?);
+        let nueva = {
+            // Con el candado: que ninguna consulta la abra a medio cambiar.
+            let mut p = candado(&self.pendiente);
+            let nueva = storage::reemplazar(&self.ruta, &motivo)?;
+            p.base_nueva();
+            nueva
+        };
+        self.estrenar(nueva);
         self.volcar()
     }
 
@@ -168,7 +175,6 @@ impl Daemon {
     /// interfaz conocida.
     fn estrenar(&mut self, conn: Connection) {
         self.conn = Some(conn);
-        candado(&self.pendiente).base_nueva();
         self.clases = candado(&self.ring)
             .clases()
             .iter()

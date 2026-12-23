@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// Reserva la base para este proceso mientras exista lo que devuelve (el sistema la suelta
 /// solo, aunque el proceso muera de golpe). Falla si ya la tiene otro.
 pub fn reservar(db: &Path) -> anyhow::Result<File> {
-    let mut ruta = db.as_os_str().to_owned();
+    let mut ruta = camino_real(db).into_os_string();
     ruta.push(".lock");
     let ruta = PathBuf::from(ruta);
     let archivo = OpenOptions::new()
@@ -36,6 +36,17 @@ pub fn reservar(db: &Path) -> anyhow::Result<File> {
     Ok(archivo)
 }
 
+/// La misma base por dos caminos (un enlace) es la misma base. Si aún no existe, cuenta el de
+/// su carpeta.
+fn camino_real(db: &Path) -> PathBuf {
+    db.canonicalize()
+        .or_else(|e| match (db.parent(), db.file_name()) {
+            (Some(carpeta), Some(nombre)) => Ok(carpeta.canonicalize()?.join(nombre)),
+            _ => Err(e),
+        })
+        .unwrap_or_else(|_| db.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +60,17 @@ mod tests {
         let e = reservar(&db).unwrap_err().to_string();
         assert!(e.contains("ya hay un CaudalGhost"), "{e}");
         assert!(reservar(&dir.path().join("otra.db")).is_ok());
+        // Tampoco por otro camino.
+        std::fs::write(&db, b"").unwrap();
+        let enlace = dir.path().join("enlace.db");
+        std::os::unix::fs::symlink(&db, &enlace).unwrap();
+        assert!(reservar(&enlace).is_err());
+        let carpeta = dir.path().join("carpeta");
+        std::os::unix::fs::symlink(dir.path(), &carpeta).unwrap();
+        assert!(reservar(&carpeta.join("c.db")).is_err());
+        let nueva = reservar(&carpeta.join("nueva.db")).unwrap(); // aún no existe
+        assert!(reservar(&dir.path().join("nueva.db")).is_err());
+        drop(nueva);
         drop(primero); // termina, aunque sea de golpe
         assert!(reservar(&db).is_ok(), "el archivo que queda no estorba");
     }

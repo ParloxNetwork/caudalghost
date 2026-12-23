@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Tope de bytes por línea de petición. Cualquier petición legítima es < 1 KiB;
@@ -19,6 +19,45 @@ const MAX_CONNS: usize = 128;
 /// Timeout de lectura/escritura por conexión: cierra a quien conecta y no habla
 /// (libera el slot; corta un slow-loris local que ocuparía un hilo para siempre).
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Consultas del histórico a la vez; las demás esperan su turno. Una de hosts de un rango
+/// enorme ocupa varios MB, y la unit limita la memoria del daemon.
+const MAX_CONSULTAS: usize = 4;
+
+/// Reparte un número fijo de turnos entre los hilos que llegan.
+struct Turnos {
+    libres: Mutex<usize>,
+    aviso: Condvar,
+}
+
+/// Un turno: se devuelve al soltarlo.
+struct Turno<'a>(&'a Turnos);
+
+impl Turnos {
+    const fn new(n: usize) -> Self {
+        Self {
+            libres: Mutex::new(n),
+            aviso: Condvar::new(),
+        }
+    }
+
+    fn esperar(&self) -> Turno<'_> {
+        let mut libres = candado(&self.libres);
+        while *libres == 0 {
+            libres = self.aviso.wait(libres).unwrap_or_else(|e| e.into_inner());
+        }
+        *libres -= 1;
+        Turno(self)
+    }
+}
+
+impl Drop for Turno<'_> {
+    fn drop(&mut self) {
+        *candado(&self.0.libres) += 1;
+        self.0.aviso.notify_one();
+    }
+}
+
+static CONSULTAS: Turnos = Turnos::new(MAX_CONSULTAS);
 
 /// Lo que hace falta para responder a los clientes.
 pub struct Estado {
@@ -32,18 +71,25 @@ pub struct Estado {
 /// El grupo lo hereda del proceso (servicio: `Group=caudalghost`). Sustituye al
 /// antiguo parche 0666: ahora solo el grupo del servicio puede conectar.
 pub fn bind(socket_path: &Path) -> std::io::Result<UnixListener> {
-    // Un socket huérfano de una corrida previa rechaza la conexión: se reemplaza. Si alguien
-    // contesta, es otro daemon: quitárselo lo dejaría midiendo sin que nadie lo vea.
-    if UnixStream::connect(socket_path).is_ok() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AddrInUse,
-            format!(
-                "ya hay un CaudalGhost escuchando en {}",
-                socket_path.display()
-            ),
-        ));
+    match UnixStream::connect(socket_path) {
+        // Si alguien contesta, es otro daemon: quitárselo lo dejaría midiendo sin que nadie
+        // lo vea.
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                format!(
+                    "ya hay un CaudalGhost escuchando en {}",
+                    socket_path.display()
+                ),
+            ))
+        }
+        // Un socket huérfano de una corrida previa.
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            std::fs::remove_file(socket_path)?
+        }
+        // No hay nada, o no es nuestro: lo dirá el propio enlace.
+        Err(_) => {}
     }
-    let _ = std::fs::remove_file(socket_path);
     let listener = UnixListener::bind(socket_path)?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o660))?;
@@ -222,6 +268,7 @@ fn dispatch(req: Request, estado: &Estado) -> Response {
 
 /// Peticiones sobre el histórico.
 fn consultar(req: Request, estado: &Estado) -> anyhow::Result<Response> {
+    let _turno = CONSULTAS.esperar();
     let now = epoch_now();
     let clases = candado(&estado.ring).clases().clone();
     con_foto(&estado.db, &estado.pendiente, |foto| {
@@ -517,6 +564,31 @@ mod tests {
         drop(g1);
         assert_eq!(lim.active(), 1);
         assert!(lim.try_acquire().is_some(), "tras liberar uno hay sitio");
+    }
+
+    #[test]
+    fn nunca_hay_mas_consultas_a_la_vez_que_turnos_y_todas_acaban() {
+        let turnos = Turnos::new(3);
+        let (dentro, maximo, hechas) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        std::thread::scope(|s| {
+            for _ in 0..24 {
+                s.spawn(|| {
+                    let _turno = turnos.esperar();
+                    let ahora = dentro.fetch_add(1, Ordering::SeqCst) + 1;
+                    maximo.fetch_max(ahora, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(5));
+                    dentro.fetch_sub(1, Ordering::SeqCst);
+                    hechas.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(hechas.into_inner(), 24);
+        assert_eq!(maximo.into_inner(), 3);
+        assert_eq!(*candado(&turnos.libres), 3, "se devuelven todos");
     }
 
     #[test]

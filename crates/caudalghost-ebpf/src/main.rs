@@ -11,8 +11,9 @@
 //!
 //! Cada punto lleva DOS copias del contador. El kernel se salta un programa si otro hilo fue
 //! interrumpido dentro de él en ese mismo procesador, y esa cuenta se perdería. La primera
-//! copia cuenta y deja un acuse; la segunda, que corre justo después, solo cuenta si no hay
-//! acuse. Para perder un dato, el kernel tendría que saltarse las dos.
+//! copia cuenta y deja un acuse en la ficha del hilo; la segunda, que corre justo después,
+//! solo cuenta si no lo encuentra. Para perder un dato, el kernel tendría que saltarse las
+//! dos.
 //!
 //! De un datagrama UDP falta ahí el otro extremo. Lo anota otro programa un momento antes,
 //! dentro de la misma llamada. Si el kernel se lo salta, el dato sale «(sin nombre)», pero
@@ -51,24 +52,22 @@ static SIN_SITIO: Array<TrafficVal> = Array::with_max_entries(1, 0);
 /// Nombre de cada proceso, por si muere antes de que el daemon lo busque en /proc.
 #[map]
 static NOMBRES: LruHashMap<u32, [u8; 16]> = LruHashMap::with_max_entries(MAX_NOMBRES, 0);
-/// Sitio de cada hilo en las dos tablas de abajo. Solo importa entre dos programas de una
-/// misma llamada (menos de un microsegundo), así que compartirlo no estorba.
-const SITIOS: u32 = 1 << 14;
-/// Último hilo que dejó acuse en cada sitio.
+/// Ficha de cada hilo: lo que un programa le deja dicho al siguiente dentro de una misma
+/// llamada.
 #[map]
-static ACUSES: Array<u32> = Array::with_max_entries(SITIOS, 0);
-/// Datagrama UDP que cada hilo tiene a medias.
-#[map]
-static A_MEDIAS: Array<Datagrama> = Array::with_max_entries(SITIOS, 0);
+static HILOS: LruHashMap<u32, Hilo> = LruHashMap::with_max_entries(16_384, 0);
 
-/// Con quién habla un datagrama, y cuánto ocupa.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Datagrama {
+struct Hilo {
+    /// Socket del datagrama UDP que tiene a medias (0: ninguno), cuánto ocupa y con quién es.
     sk: u64,
-    hilo: u32,
     bytes: u32,
     remoto: Remoto,
+    /// 1 si la primera copia del contador ya contó esta llamada.
+    acuse: u32,
+    // El kernel exige que todos los bytes tengan valor: sin huecos.
+    _pad: u32,
 }
 
 // Posición de cada campo en las estructuras de ESTE kernel. Las pone el daemon al cargar,
@@ -141,13 +140,19 @@ fn ipv6(addr: [u8; 16]) -> Remoto {
     Remoto { addr, family: 6 }
 }
 
-/// Remoto de un socket conectado.
+/// Remoto de un socket conectado. Si no lo está, no hay dato: no es lo mismo que haber
+/// enviado a la dirección `0.0.0.0`, que es el propio equipo.
 #[inline(always)]
 fn remoto_del_socket(sk: u64) -> Remoto {
-    match campo::<u16>(sk, addr_of!(SK_FAMILIA)) {
+    let r = match campo::<u16>(sk, addr_of!(SK_FAMILIA)) {
         Some(AF_INET) => campo(sk, addr_of!(SK_DADDR)).map_or(SIN_DATO, ipv4),
         Some(AF_INET6) => campo(sk, addr_of!(SK_V6_DADDR)).map_or(SIN_DATO, ipv6),
         _ => SIN_DATO,
+    };
+    if r.addr == [0; 16] {
+        SIN_DATO
+    } else {
+        r
     }
 }
 
@@ -251,78 +256,81 @@ fn clase(sk: u64) -> Option<Clase> {
     }
 }
 
-/// El hilo actual y su sitio, repartido para que dos hilos seguidos no compitan por la misma
-/// línea de caché.
+/// Ficha del hilo actual. La crea si no la tenía.
 #[inline(always)]
-fn hilo_y_sitio() -> (u32, u32) {
+fn ficha() -> Option<*mut Hilo> {
     let hilo = bpf_get_current_pid_tgid() as u32;
-    (
-        hilo,
-        hilo.wrapping_mul(0x9E37_79B1) >> (32 - SITIOS.trailing_zeros()),
-    )
-}
-
-#[inline(always)]
-fn dejar_acuse() {
-    let (hilo, sitio) = hilo_y_sitio();
-    if let Some(p) = ACUSES.get_ptr_mut(sitio) {
-        unsafe { *p = hilo };
+    if let Some(f) = HILOS.get_ptr_mut(&hilo) {
+        return Some(f);
     }
+    let nueva = Hilo {
+        sk: 0,
+        bytes: 0,
+        remoto: SIN_DATO,
+        acuse: 0,
+        _pad: 0,
+    };
+    let _ = HILOS.insert(&hilo, &nueva, 0);
+    HILOS.get_ptr_mut(&hilo)
 }
 
-/// ¿Dejó acuse la primera copia en esta llamada? Lo recoge: no debe quedar para la siguiente.
+/// ¿Le toca contar a esta copia? La primera, siempre, y deja acuse. La segunda, solo si no lo
+/// encuentra; y lo recoge, para que no quede para la llamada siguiente.
 #[inline(always)]
-fn recoger_acuse() -> bool {
-    let (hilo, sitio) = hilo_y_sitio();
-    match ACUSES.get_ptr_mut(sitio) {
-        Some(p) if unsafe { *p } == hilo => {
-            unsafe { *p = 0 };
-            true
+fn le_toca(ficha: Option<*mut Hilo>, primera: bool) -> bool {
+    let Some(f) = ficha else { return primera };
+    unsafe {
+        if primera {
+            (*f).acuse = 1;
+            return true;
         }
-        _ => false,
+        let habia = (*f).acuse == 1;
+        (*f).acuse = 0;
+        !habia
     }
 }
 
 #[inline(always)]
 fn anotar_datagrama(sk: u64, remoto: Remoto, bytes: u32) {
-    let (hilo, sitio) = hilo_y_sitio();
-    if let Some(p) = A_MEDIAS.get_ptr_mut(sitio) {
-        let d = Datagrama {
-            sk,
-            hilo,
-            bytes,
-            remoto,
-        };
-        unsafe { *p = d };
+    if let Some(f) = ficha() {
+        unsafe {
+            (*f).sk = sk;
+            (*f).remoto = remoto;
+            (*f).bytes = bytes;
+        }
     }
 }
 
 /// Recoge lo que este hilo anotó sobre el datagrama de `sk` que acaba de mover.
 #[inline(always)]
-fn recoger_datagrama(sk: u64) -> Option<(Remoto, u64)> {
-    let (hilo, sitio) = hilo_y_sitio();
-    let d = A_MEDIAS.get_ptr_mut(sitio)?;
+fn recoger_datagrama(ficha: Option<*mut Hilo>, sk: u64) -> Option<(Remoto, u64)> {
+    let f = ficha?;
     unsafe {
-        if (*d).hilo != hilo || (*d).sk != sk {
+        if (*f).sk != sk {
             return None;
         }
-        (*d).hilo = 0;
-        Some(((*d).remoto, (*d).bytes as u64))
+        (*f).sk = 0;
+        Some(((*f).remoto, (*f).bytes as u64))
     }
 }
 
 /// `sock_send_length(struct sock *sk, int ret, int flags)`: terminó un envío.
 #[inline(always)]
-fn envio(ctx: &BtfTracePointContext) -> Option<()> {
+fn envio(ctx: &BtfTracePointContext, primera: bool) -> Option<()> {
     let (sk, ret) = unsafe {
         let sk: *const c_void = ctx.arg(0);
         let ret: i32 = ctx.arg(1);
         (sk as u64, ret)
     };
-    let remoto = match clase(sk)? {
+    let clase = clase(sk)?;
+    let ficha = ficha();
+    if !le_toca(ficha, primera) {
+        return None;
+    }
+    let remoto = match clase {
         Clase::Flujo => remoto_del_socket(sk),
         // Se recoge aunque el envío fallara: no debe quedar para el siguiente.
-        Clase::Datagramas => match recoger_datagrama(sk) {
+        Clase::Datagramas => match recoger_datagrama(ficha, sk) {
             Some((remoto, _)) => remoto,
             None => remoto_del_socket(sk),
         },
@@ -335,7 +343,7 @@ fn envio(ctx: &BtfTracePointContext) -> Option<()> {
 
 /// `sock_recv_length(struct sock *sk, int ret, int flags)`: terminó una lectura.
 #[inline(always)]
-fn lectura(ctx: &BtfTracePointContext) -> Option<()> {
+fn lectura(ctx: &BtfTracePointContext, primera: bool) -> Option<()> {
     let (sk, ret, flags) = unsafe {
         let sk: *const c_void = ctx.arg(0);
         let ret: i32 = ctx.arg(1);
@@ -346,10 +354,15 @@ fn lectura(ctx: &BtfTracePointContext) -> Option<()> {
     if ret <= 0 || flags & (MSG_PEEK | MSG_ERRQUEUE) != 0 {
         return None;
     }
-    let (remoto, bytes) = match clase(sk)? {
+    let clase = clase(sk)?;
+    let ficha = ficha();
+    if !le_toca(ficha, primera) {
+        return None;
+    }
+    let (remoto, bytes) = match clase {
         Clase::Flujo => (remoto_del_socket(sk), 0),
         // Lo que llegó por la red, aunque la app leyera menos: el resto se descarta.
-        Clase::Datagramas => match recoger_datagrama(sk) {
+        Clase::Datagramas => match recoger_datagrama(ficha, sk) {
             Some(d) => d,
             None => (remoto_del_socket(sk), 0),
         },
@@ -360,32 +373,26 @@ fn lectura(ctx: &BtfTracePointContext) -> Option<()> {
 
 #[btf_tracepoint(function = "sock_send_length")]
 pub fn enviado(ctx: BtfTracePointContext) -> i32 {
-    envio(&ctx);
-    dejar_acuse();
+    envio(&ctx, true);
     0
 }
 
 /// La segunda copia. Tiene que engancharse después: corren por orden.
 #[btf_tracepoint(function = "sock_send_length")]
 pub fn enviado_bis(ctx: BtfTracePointContext) -> i32 {
-    if !recoger_acuse() {
-        envio(&ctx);
-    }
+    envio(&ctx, false);
     0
 }
 
 #[btf_tracepoint(function = "sock_recv_length")]
 pub fn recibido(ctx: BtfTracePointContext) -> i32 {
-    lectura(&ctx);
-    dejar_acuse();
+    lectura(&ctx, true);
     0
 }
 
 #[btf_tracepoint(function = "sock_recv_length")]
 pub fn recibido_bis(ctx: BtfTracePointContext) -> i32 {
-    if !recoger_acuse() {
-        lectura(&ctx);
-    }
+    lectura(&ctx, false);
     0
 }
 

@@ -4,8 +4,8 @@
 use crate::storage::{
     leer_marcas, meta_get, meta_set, poner_hosts, APP_FAMILY, IFACE_FAMILY, REMOTE_CAPAS,
 };
-use crate::tramos::{piso, Capas, Nivel, DIA};
-use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use crate::tramos::{piso, Capas, Nivel, DIA, HORA};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 
 /// Para borrar hay que fiarse de la hora: se piden seis horas registradas en el último mes.
@@ -100,18 +100,42 @@ fn agregar_hosts(tx: &Transaction, n: &Nivel, desde: i64, hasta: i64) -> rusqlit
 /// consultas), y nunca algo que no esté ya en la capa siguiente.
 fn podar(conn: &Connection, capas: &Capas, now: i64) -> rusqlite::Result<()> {
     let marcas = leer_marcas(conn, capas)?;
-    for (tabla, hasta) in [
-        (capas.minuto, capas.minutos_desde(now).min(marcas.hora)),
-        (capas.hora, capas.horas_desde(now).min(marcas.dia)),
+    let sobran_minutos = capas.sobran_minutos(now).min(marcas.hora);
+    let sobran_horas = capas.sobran_horas(now).min(marcas.dia);
+    for (tabla, hasta, gran, marca, antes) in [
+        (
+            capas.minuto,
+            sobran_minutos,
+            HORA,
+            capas.poda_minuto,
+            marcas.sin_minutos,
+        ),
+        (
+            capas.hora,
+            sobran_horas,
+            DIA,
+            capas.poda_hora,
+            marcas.sin_horas,
+        ),
     ] {
-        let sobra: bool = conn.query_row(
-            &format!("SELECT EXISTS (SELECT 1 FROM {tabla} WHERE ts < ?1)"),
-            [hasta],
-            |r| r.get(0),
-        )?;
-        if sobra && hora_creible(conn, now)? {
-            conn.execute(&format!("DELETE FROM {tabla} WHERE ts < ?1"), [hasta])?;
+        let ultimo: Option<i64> = conn
+            .query_row(
+                &format!("SELECT ts FROM {tabla} WHERE ts < ?1 ORDER BY ts DESC LIMIT 1"),
+                [hasta],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(ultimo) = ultimo else { continue };
+        if !hora_creible(conn, now)? {
+            continue;
         }
+        // La marca dice hasta dónde faltan de verdad, no hasta dónde sobraban: si esta hora
+        // resultara estar adelantada, lo que se registre al corregirla estará completo.
+        let faltan = piso(ultimo, gran) + gran;
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        tx.execute(&format!("DELETE FROM {tabla} WHERE ts < ?1"), [hasta])?;
+        meta_set(&tx, marca, faltan.max(antes))?;
+        tx.commit()?;
     }
     Ok(())
 }
@@ -351,6 +375,37 @@ mod tests {
         maintain(&conn, futuro).unwrap();
         assert_eq!(suma(&conn, "minute_iface", "1").0, MINUTOS_CREIBLES);
         assert_eq!(suma(&conn, "day_iface", "1").0, MINUTOS_CREIBLES);
+    }
+
+    #[test]
+    fn lo_podado_con_el_reloj_adelantado_se_sigue_viendo_por_horas() {
+        use crate::consulta::Foto;
+        let conn = mem();
+        let hoy = 1_000 * DIA + 10 * HORA + 1_800;
+        let hosts = |ts: i64, n: i64| {
+            conn.execute(
+                "INSERT INTO minute_app_remote VALUES (?1, 'ff', 'a.com', ?2, 0)",
+                [ts, n],
+            )
+            .unwrap();
+        };
+        registrar_lo_creible(&conn, hoy);
+        hosts(hoy - 2 * HORA, 100);
+        hosts(hoy - 300, 10);
+        maintain(&conn, hoy).unwrap();
+        // Ocho días adelantado: los minutos de hosts (7 días) parecen viejos y se borran.
+        maintain(&conn, hoy + 8 * DIA).unwrap();
+        assert_eq!(suma(&conn, "minute_app_remote", "1").0, 0);
+        // Se corrige la hora, y se sigue midiendo.
+        hosts(hoy + HORA, 1);
+        let visto = |a, b| -> u64 {
+            let filas = Foto::sola(&conn)
+                .hosts(a, b, None, hoy + HORA + 60)
+                .unwrap();
+            filas.iter().map(|f| f.rx).sum()
+        };
+        assert_eq!(visto(hoy - DIA, hoy + HORA + 60), 111);
+        assert_eq!(visto(hoy + HORA, hoy + HORA + 60), 1, "lo nuevo, al minuto");
     }
 
     #[test]

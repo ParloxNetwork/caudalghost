@@ -94,8 +94,12 @@ impl Interno {
             self.redes.insert((d.ip, entera as u8), ahora);
             // Las direcciones de enlace (`fe80::/64`) son las mismas en todas las interfaces:
             // no dicen si el vecino está en el puente o en la LAN.
+            let red = (d.ip, d.prefijo);
             if !de_enlace && puente_interno(&d.iface) {
-                self.redes.insert((d.ip, d.prefijo), ahora);
+                self.redes.insert(red, ahora);
+            } else if u32::from(d.prefijo) != entera {
+                // Le han metido una tarjeta: es red desde ya, sin período de gracia.
+                self.redes.remove(&red);
             }
         }
         self.redes.retain(|_, visto| ahora < *visto + GRACIA);
@@ -297,6 +301,17 @@ mod tests {
         assert!(i.contiene(ip("172.20.0.7")));
         i.anotar(&[], |_| true, t0 + GRACIA + Duration::from_secs(1));
         assert!(!i.contiene(ip("172.20.0.7")), "pero no para siempre");
+    }
+
+    #[test]
+    fn un_puente_al_que_le_meten_una_tarjeta_es_red_al_momento() {
+        let (mut i, t0) = (Interno::default(), Instant::now());
+        let dirs = [dir("br0", "192.168.1.10/24")];
+        i.anotar(&dirs, |_| true, t0);
+        assert!(i.contiene(ip("192.168.1.50")));
+        i.anotar(&dirs, |_| false, t0 + Duration::from_secs(1));
+        assert!(!i.contiene(ip("192.168.1.50")));
+        assert!(i.contiene(ip("192.168.1.10")), "la propia sí");
     }
 
     #[test]

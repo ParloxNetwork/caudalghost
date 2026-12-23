@@ -29,7 +29,7 @@ kernel (eBPF)  ──►  caudalghostd (CAP_BPF/CAP_PERFMON, NO root, sandbox sy
 | Actor / amenaza | Mitigación |
 |---|---|
 | **Usuario local sin acceso** intenta leer el socket | Socket `0660` + **ACL POSIX por UID de sesión activa**; edición servidor restringe a miembros del grupo `caudalghost` (opt-in explícito para todos). |
-| **Cliente con acceso** manda peticiones malformadas/adversariales | Parser acotado (`MAX_LINE_BYTES` 64 KiB), tope de conexiones (128) + timeouts, `dispatch` exhaustivo → solo `Response::Error`, **SQL siempre parametrizado**. Un fallo cierra esa conexión, nunca el daemon. |
+| **Cliente con acceso** manda peticiones malformadas/adversariales | Parser acotado (`MAX_LINE_BYTES` 64 KiB), tope de conexiones (128) y de consultas al histórico a la vez (4) + timeouts, `dispatch` exhaustivo → solo `Response::Error`, **SQL siempre parametrizado**. Un fallo cierra esa conexión, nunca el daemon. |
 | **Peer no confiable** responde en el socket a un cliente | El cliente acota la respuesta (`MAX_RESPONSE_BYTES`) → no crece en memoria sin límite. |
 | **Proceso** busca ser mal-atribuido | Atribución cgroup→app *best-effort*, funciones puras sin panic; ventana de reutilización de PID **aceptada y documentada**. |
 | **Exfiltración / telemetría** desde el daemon | `RestrictAddressFamilies=AF_UNIX AF_NETLINK`: el daemon **no puede** abrir un socket de red. Cero egress. |

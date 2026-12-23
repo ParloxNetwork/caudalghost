@@ -39,6 +39,8 @@ pub const IFACE_FAMILY: Family = Family {
         ret_hora: HOUR_RETENTION_SECS,
         marca_hora: "hour_watermark",
         marca_dia: "day_watermark",
+        poda_minuto: "minute_pruned",
+        poda_hora: "hour_pruned",
     },
     filas: |m| &m.ifaces,
 };
@@ -53,6 +55,8 @@ pub const APP_FAMILY: Family = Family {
         ret_hora: HOUR_RETENTION_SECS,
         marca_hora: "hour_watermark_app",
         marca_dia: "day_watermark_app",
+        poda_minuto: "minute_pruned_app",
+        poda_hora: "hour_pruned_app",
     },
     filas: |m| &m.apps,
 };
@@ -66,6 +70,8 @@ pub const REMOTE_CAPAS: Capas = Capas {
     ret_hora: REMOTE_HOUR_RETENTION_SECS,
     marca_hora: "hour_watermark_app_remote",
     marca_dia: "day_watermark_app_remote",
+    poda_minuto: "minute_pruned_app_remote",
+    poda_hora: "hour_pruned_app_remote",
 };
 
 /// Hosts que se guardan por app en cada minuto, hora o día; el resto va a «(otros)».
@@ -329,11 +335,14 @@ pub fn meta_set(conn: &Connection, key: &str, value: i64) -> rusqlite::Result<()
     Ok(())
 }
 
-/// Hasta dónde están agregadas las capas de una familia.
+/// Qué hay en cada capa de una familia.
 pub fn leer_marcas(conn: &Connection, capas: &Capas) -> rusqlite::Result<Marcas> {
+    let leer = |clave| Ok::<_, rusqlite::Error>(meta_get(conn, clave)?.unwrap_or(0));
     Ok(Marcas {
-        hora: meta_get(conn, capas.marca_hora)?.unwrap_or(0),
-        dia: meta_get(conn, capas.marca_dia)?.unwrap_or(0),
+        hora: leer(capas.marca_hora)?,
+        dia: leer(capas.marca_dia)?,
+        sin_minutos: leer(capas.poda_minuto)?,
+        sin_horas: leer(capas.poda_hora)?,
     })
 }
 

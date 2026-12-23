@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 
 /// Tope de hosts de una respuesta: acota su tamaño. Lo que no cabe se suma en «(otros)».
 const TOPE_HOSTS: usize = 500;
+/// Hosts distintos que se manejan a la vez para elegir esos: acota la memoria. Al pasarse, la
+/// mitad con menos tráfico va a «(otros)».
+const TOPE_EN_MEMORIA: usize = 200_000;
 
 /// Abre la base, toma una foto y la usa para responder. Cada consulta tiene su conexión, de
 /// solo lectura: ni espera a quien escribe ni le estorba. Si la base resulta estar dañada,
@@ -24,12 +27,23 @@ pub fn con_foto<T>(
     pendiente: &Mutex<Pendiente>,
     f: impl FnOnce(&Foto) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    // Antes de abrirla: así se sabe seguro de qué base se habla.
-    let generacion = candado(pendiente).generacion();
+    let mut generacion = 0;
     let responder = || {
+        // Todo esto, con el candado tomado: ni se guarda un minuto entre que se mira la base
+        // y se copia lo pendiente (faltaría o saldría dos veces), ni se cambia de base
+        // mientras se abre.
+        let p = candado(pendiente);
+        generacion = p.generacion();
         let conn = storage::abrir_lectura(ruta)?;
-        let foto = Foto::tomar(&conn, pendiente)?;
-        f(&foto)
+        conn.execute_batch("BEGIN")?;
+        // SQLite no fija lo que ve con el BEGIN, sino con la primera lectura.
+        conn.query_row("SELECT COUNT(*) FROM meta", [], |r| r.get::<_, i64>(0))?;
+        let sin_guardar = p.copiar();
+        drop(p);
+        f(&Foto {
+            conn: &conn,
+            sin_guardar,
+        })
     };
     let r = responder();
     if let Err(e) = &r {
@@ -48,20 +62,6 @@ pub struct Foto<'a> {
 }
 
 impl<'a> Foto<'a> {
-    /// Toma la foto. `conn` queda con una transacción de lectura abierta: es de un solo uso.
-    fn tomar(conn: &'a Connection, pendiente: &Mutex<Pendiente>) -> rusqlite::Result<Self> {
-        conn.execute_batch("BEGIN")?;
-        let p = candado(pendiente);
-        // SQLite no fija lo que ve con el BEGIN, sino con la primera lectura. Tiene que ser
-        // con el candado tomado: si entre las dos cosas se guardara un minuto, faltaría o
-        // saldría dos veces.
-        conn.query_row("SELECT COUNT(*) FROM meta", [], |r| r.get::<_, i64>(0))?;
-        Ok(Self {
-            conn,
-            sin_guardar: p.copiar(),
-        })
-    }
-
     /// Una base en la que ya está todo guardado.
     pub fn sola(conn: &'a Connection) -> Self {
         Self {
@@ -107,10 +107,11 @@ impl<'a> Foto<'a> {
         let mut stmt = self
             .conn
             .prepare(&tramos::sql("remote, rx, tx", &tramos, filtro))?;
-        let mut acc = match app {
-            Some(a) => sumar_filas(stmt.query(named_params! { ":app": a })?)?,
-            None => sumar_filas(stmt.query([])?)?,
+        let filas = match app {
+            Some(a) => stmt.query(named_params! { ":app": a })?,
+            None => stmt.query([])?,
         };
+        let mut acc = sumar_filas(filas, TOPE_EN_MEMORIA)?;
         // Lo pendiente se suma ANTES de recortar: un host nuevo puede ser de los primeros.
         for m in self.minutos(&tramos) {
             for (a, host, rx, tx) in &m.hosts {
@@ -219,7 +220,7 @@ impl<'a> Foto<'a> {
         let mut stmt = self
             .conn
             .prepare(&tramos::sql(&format!("{dim}, rx, tx"), &tramos, ""))?;
-        let mut acc = sumar_filas(stmt.query([])?)?;
+        let mut acc = sumar_filas(stmt.query([])?, usize::MAX)?;
         for m in self.minutos(&tramos) {
             for (nombre, rx, tx) in (fam.filas)(m) {
                 sumar(acc.entry(nombre.clone()).or_default(), (*rx, *tx));
@@ -276,8 +277,12 @@ fn sumar(acc: &mut (u64, u64), (rx, tx): (u64, u64)) {
 }
 
 /// Suma filas `(nombre, rx, tx)` por nombre, según llegan. Con un `GROUP BY`, SQLite las
-/// ordenaría antes (un mes de un servidor son millones), en un archivo temporal.
-fn sumar_filas(mut filas: rusqlite::Rows) -> rusqlite::Result<HashMap<String, (u64, u64)>> {
+/// ordenaría antes (un mes de un servidor son millones), en un archivo temporal. Si hay más
+/// de `tope` nombres distintos, los de menos tráfico se juntan en «(otros)».
+fn sumar_filas(
+    mut filas: rusqlite::Rows,
+    tope: usize,
+) -> rusqlite::Result<HashMap<String, (u64, u64)>> {
     let mut acc: HashMap<String, (u64, u64)> = HashMap::new();
     while let Some(r) = filas.next()? {
         let nombre = r.get_ref(0)?.as_str()?;
@@ -286,11 +291,36 @@ fn sumar_filas(mut filas: rusqlite::Rows) -> rusqlite::Result<HashMap<String, (u
         match acc.get_mut(nombre) {
             Some(e) => sumar(e, suma),
             None => {
+                if acc.len() >= tope {
+                    juntar_los_menores(&mut acc);
+                }
                 acc.insert(nombre.to_string(), suma);
             }
         }
     }
     Ok(acc)
+}
+
+/// Pasa a «(otros)» la mitad con menos tráfico.
+fn juntar_los_menores(acc: &mut HashMap<String, (u64, u64)>) {
+    let mut otros = acc.remove(OTROS).unwrap_or_default();
+    let mut sumas: Vec<u64> = acc.values().map(|(rx, tx)| rx + tx).collect();
+    let mitad = sumas.len() / 2;
+    let corte = *sumas.select_nth_unstable(mitad).1;
+    // Con muchos empatados en el corte, quedarse con todos no liberaría nada.
+    let mut empatados = mitad;
+    acc.retain(|_, s| {
+        let suma = s.0 + s.1;
+        let queda = suma > corte || (suma == corte && empatados.checked_sub(1).is_some());
+        if suma == corte {
+            empatados = empatados.saturating_sub(1);
+        }
+        if !queda {
+            sumar(&mut otros, *s);
+        }
+        queda
+    });
+    acc.insert(OTROS.to_string(), otros);
 }
 
 #[cfg(test)]
@@ -889,27 +919,61 @@ mod tests {
         mide(&mut candado(&p), 199_980, 10, &[("b.com", 10)]); // cerrado, sin guardar
         mide(&mut candado(&p), 200_040, 5, &[("c.com", 5)]); // en curso
 
-        let lector = storage::abrir_lectura(&ruta).unwrap();
-        let foto = Foto::tomar(&lector, &p).unwrap();
-        let total = foto.total(0, now, now).unwrap();
-        assert_eq!((total[0].iface.as_str(), total[0].rx), ("eth0", 115));
-        assert_eq!(foto.apps(0, now, now).unwrap()[0].rx, 115);
-        let hosts: Vec<_> = foto
-            .hosts(0, now, None, now)
-            .unwrap()
-            .into_iter()
-            .map(|h| (h.host, h.rx))
-            .collect();
-        let esperado = [("a.com", 60), ("b.com", 50), ("c.com", 5)];
-        assert_eq!(hosts, esperado.map(|(h, n)| (h.to_string(), n)));
-        assert_eq!(foto.hosts(0, now, Some("ff"), now).unwrap().len(), 3);
-        assert!(foto.hosts(0, now, Some("otra"), now).unwrap().is_empty());
-        let serie = foto.serie(0, now, Bucket::Minute, &clases, now).unwrap();
-        let puntos: Vec<_> = serie.iter().map(|s| (s.ts, s.rx)).collect();
-        assert_eq!(puntos, [(199_920, 100), (199_980, 10), (200_040, 5)]);
-        // Un rango que acaba antes no lo incluye.
-        assert_eq!(foto.total(0, 199_980, now).unwrap()[0].rx, 100);
-        assert_eq!(foto.total(199_980, 200_040, now).unwrap()[0].rx, 10);
+        con_foto(&ruta, &p, |foto| {
+            let total = foto.total(0, now, now).unwrap();
+            assert_eq!((total[0].iface.as_str(), total[0].rx), ("eth0", 115));
+            assert_eq!(foto.apps(0, now, now).unwrap()[0].rx, 115);
+            let hosts: Vec<_> = foto
+                .hosts(0, now, None, now)
+                .unwrap()
+                .into_iter()
+                .map(|h| (h.host, h.rx))
+                .collect();
+            let esperado = [("a.com", 60), ("b.com", 50), ("c.com", 5)];
+            assert_eq!(hosts, esperado.map(|(h, n)| (h.to_string(), n)));
+            assert_eq!(foto.hosts(0, now, Some("ff"), now).unwrap().len(), 3);
+            assert!(foto.hosts(0, now, Some("otra"), now).unwrap().is_empty());
+            let serie = foto.serie(0, now, Bucket::Minute, &clases, now).unwrap();
+            let puntos: Vec<_> = serie.iter().map(|s| (s.ts, s.rx)).collect();
+            assert_eq!(puntos, [(199_920, 100), (199_980, 10), (200_040, 5)]);
+            // Un rango que acaba antes no lo incluye.
+            assert_eq!(foto.total(0, 199_980, now).unwrap()[0].rx, 100);
+            assert_eq!(foto.total(199_980, 200_040, now).unwrap()[0].rx, 10);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn con_demasiados_hosts_distintos_la_memoria_no_crece_y_el_total_es_exacto() {
+        let conn = mem();
+        conn.execute_batch(
+            "INSERT INTO minute_app_remote
+               WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 4999)
+               SELECT 60 + i / 50 * 60, 'ff', 'h' || i, iif(i % 1000 = 7, 100000, 1 + i % 3), 1
+                 FROM n",
+        )
+        .unwrap();
+        let mut stmt = conn
+            .prepare("SELECT remote, rx, tx FROM minute_app_remote ORDER BY ts")
+            .unwrap();
+        let entero = sumar_filas(stmt.query([]).unwrap(), usize::MAX).unwrap();
+        let acotado = sumar_filas(stmt.query([]).unwrap(), 300).unwrap();
+        assert_eq!(entero.len(), 5_000);
+        assert!(acotado.len() <= 301, "{}", acotado.len());
+        let total = |m: &HashMap<String, (u64, u64)>| {
+            let mut t = (0, 0);
+            m.values().for_each(|s| sumar(&mut t, *s));
+            t
+        };
+        assert_eq!(total(&acotado), total(&entero));
+        for i in [7, 1_007, 2_007, 3_007, 4_007] {
+            assert_eq!(
+                acotado[&format!("h{i}")],
+                (100_000, 1),
+                "los grandes no se pierden"
+            );
+        }
     }
 
     #[test]

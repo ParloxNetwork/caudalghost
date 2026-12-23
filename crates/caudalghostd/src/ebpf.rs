@@ -147,7 +147,11 @@ impl EbpfEngine {
                 Err(MapError::KeyNotFound) => continue,
                 Err(e) => {
                     eprintln!("caudalghostd: no pude leer un flujo del sensor: {e}");
-                    continue; // sigue en el mapa: se leerá en su próximo turno
+                    // Sigue en el mapa: se leerá en su próximo turno, restando lo mismo.
+                    if let Some(ya) = residuo.remove(&k) {
+                        self.residuos[quieto].insert(k, ya);
+                    }
+                    continue;
                 }
             };
             let ya = residuo.remove(&k).unwrap_or_default();
@@ -259,7 +263,8 @@ pub fn flow_host_label(k: &FlowKey) -> String {
 pub fn es_interno(k: &FlowKey, interno: &Interno) -> bool {
     match flow_ip(k) {
         Some(ip) => interno.contiene(ip),
-        // Enviar a `0.0.0.0` es hablar con uno mismo. Familia 0: no se pudo leer.
+        // Enviar a `0.0.0.0` es hablar con uno mismo. Familia 0: no se sabe con quién era, y
+        // ante la duda no se esconde.
         None => k.family != 0,
     }
 }

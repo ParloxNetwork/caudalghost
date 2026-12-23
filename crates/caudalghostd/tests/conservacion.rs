@@ -209,9 +209,12 @@ fn faenas(semilla: u64) {
         }
         match en_el_futuro {
             None if m.azar.milesimas(3) => {
-                // Alguien pone mal el año, y tarda menos de una hora en darse cuenta.
-                en_el_futuro = Some((paso + 1 + m.azar.hasta(40) as i32, 900 * DIA));
-                m.reloj += 900 * DIA;
+                // Alguien pone mal la fecha. Casi siempre se da cuenta enseguida; a veces
+                // tarda horas, y lo de antes de verdad parece viejo.
+                let tarda = if m.azar.milesimas(700) { 40 } else { 600 };
+                let salto = [8, 100, 900][m.azar.hasta(3) as usize] * DIA;
+                en_el_futuro = Some((paso + 1 + m.azar.hasta(tarda) as i32, salto));
+                m.reloj += salto;
             }
             Some((fin, salto)) if paso >= fin => {
                 m.reloj -= salto;
@@ -243,9 +246,23 @@ fn faenas(semilla: u64) {
             let a = hoy - m.azar.hasta(400) * DIA;
             let b = a + (1 + m.azar.hasta(60)) * DIA;
             m.comprobar(a, b, &format!("paso {paso}, [{a}, {b}) a las {}", m.reloj));
-            // Y lo reciente, al minuto.
+            // Y lo reciente, al minuto; o a la hora o al día, si ya se borró el detalle.
+            let conn = storage::abrir_lectura(&m.ruta()).unwrap();
+            let podado = |capas| storage::leer_marcas(&conn, capas).unwrap();
+            let podado = [
+                podado(&storage::IFACE_FAMILY.capas),
+                podado(&storage::REMOTE_CAPAS),
+            ];
             let a = m.reloj - m.azar.hasta(DIA);
-            let b = a + 1 + m.azar.hasta(DIA);
+            let grano = if podado.iter().any(|p| a < p.sin_horas) {
+                DIA
+            } else if podado.iter().any(|p| a < p.sin_minutos) {
+                HORA
+            } else {
+                1
+            };
+            let (a, b) = (a / grano * grano, a + 1 + m.azar.hasta(DIA));
+            let b = (b + grano - 1) / grano * grano;
             m.comprobar(a, b, &format!("paso {paso}, reciente [{a}, {b})"));
         }
     }
@@ -274,7 +291,7 @@ fn con_todo_en_contra_no_falta_ni_sobra_un_byte_2() {
 
 #[test]
 fn con_todo_en_contra_no_falta_ni_sobra_un_byte_3() {
-    faenas(777);
+    faenas(107);
 }
 
 #[test]
