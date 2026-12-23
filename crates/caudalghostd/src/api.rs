@@ -205,7 +205,7 @@ fn dispatch(
         Request::Snapshot { seconds } => {
             let ring = ring.lock().unwrap();
             Response::Snapshot {
-                samples: ring.last(seconds.min(3600) as usize),
+                samples: ring.ultimos(seconds.min(3600).into(), epoch_now()),
                 clases: ring.clases().clone(),
             }
         }
@@ -300,7 +300,7 @@ mod tests {
         drop(conn);
         let ring = Arc::new(Mutex::new(LiveRing::new(3600)));
         ring.lock().unwrap().push(Sample {
-            ts: 1,
+            ts: epoch_now(),
             deltas: vec![IfaceDelta {
                 iface: "eth0".into(),
                 rx: 9,

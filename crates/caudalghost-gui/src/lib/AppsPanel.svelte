@@ -1,8 +1,8 @@
 <script lang="ts">
   import { live } from '#lib/live.svelte.ts';
-  import { topApps, perSecond, windowSecs } from '#lib/live-derive.ts';
+  import { topApps, perSecond } from '#lib/live-derive.ts';
   import { formatUnits } from '#lib/format.ts';
-  const apps = $derived(perSecond(topApps(live.samples), windowSecs(live.samples)));
+  const apps = $derived(perSecond(topApps(live.samples), live.secs));
   const max = $derived(Math.max(...apps.map((a) => a.rx + a.tx)) || 1);
 </script>
 

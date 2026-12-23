@@ -12,13 +12,19 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
+/// Primer día UTC del que el daemon conserva seguro todas las horas.
+pub fn horas_desde(now: i64) -> i64 {
+    const DIA: i64 = 86_400;
+    (now - HOUR_RETENTION_SECS).div_euclid(DIA) * DIA + DIA
+}
+
 /// Cubo que hay que pedir al daemon para poder mostrar `cubo` en la zona `tz`.
 ///
 /// Un día local se arma con horas. En las zonas que no van a la hora en punto (India,
 /// Nepal) hacen falta minutos, mientras se conserven. Más atrás de lo que duran las
 /// horas solo queda el día UTC.
 pub fn cubo_a_pedir(cubo: Bucket, start: i64, end: i64, now: i64, tz: &TimeZone) -> Bucket {
-    if cubo != Bucket::Day || start < now - HOUR_RETENTION_SECS {
+    if cubo != Bucket::Day || start < horas_desde(now) {
         return cubo;
     }
     if start < now - MINUTE_RETENTION_SECS || dias_en_punto(start, end.min(now), tz) {

@@ -626,7 +626,7 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
             rechaza_si_error(&resp)?;
             if let Response::Snapshot { samples, clases } = &resp {
                 if cli.formato() == Formato::Table {
-                    let secs = samples.len().max(1) as u64;
+                    let secs = caudalghost_core::types::segundos(samples);
                     let filas: Vec<_> = agrega_series(samples)
                         .into_iter()
                         .filter(|(i, _, _, _)| *all || i != "lo")

@@ -24,6 +24,17 @@ caso() {
   rm -rf "$tmp"
 }
 
+# Un archivo que no es nuestro (una copia que guardó el administrador) sobrevive.
+ajeno() {
+  local tmp; tmp="$(mktemp -d)"; mkdir -p "$tmp/var/lib/caudalghost"
+  touch "$tmp/var/lib/caudalghost/"{caudal.db,caudal.db.corrupt,copia-mia.tar}
+  sed -e "s#/var/lib/#$tmp/var/lib/#g" -e "s#/usr/sbin/#$tmp/usr/sbin/#g" "$POSTRM" | sh -s purge >/dev/null 2>&1
+  if [ "$(ls "$tmp/var/lib/caudalghost" 2>/dev/null)" = "copia-mia.tar" ]; then echo "OK   purge no toca archivos ajenos"
+  else echo "FAIL purge no toca archivos ajenos — queda: [$(ls "$tmp/var/lib/caudalghost" 2>/dev/null | tr '\n' ' ')]"; fail=1; fi
+  rm -rf "$tmp"
+}
+
+ajeno
 caso "purge borra el histórico"                      purge          no borra
 caso "purge con la otra edición instalada lo respeta" purge          si conserva
 caso "remove lo conserva"                            remove         no conserva

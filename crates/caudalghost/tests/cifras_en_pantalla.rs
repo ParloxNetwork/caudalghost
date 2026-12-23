@@ -121,6 +121,21 @@ fn now_tambien_dice_la_clase_en_formato_de_maquina() {
 }
 
 #[test]
+fn now_divide_entre_los_segundos_que_pasaron() {
+    // Un daemon que muestrea cada 5 s: 3 muestras de 5 000 B son 1 000 B/s, no 5 000.
+    let m = |ts: i64| format!(r#"{{"ts":{ts},"deltas":[{{"iface":"eth0","rx":5000,"tx":0}}]}}"#);
+    let snap = format!(
+        r#"{{"type":"snapshot","samples":[{},{},{}]}}"#,
+        m(100),
+        m(105),
+        m(110)
+    );
+    let (_, out) = correr(&snap, &["now", "-u", "decimal"]);
+    assert_eq!(fila(&texto(&out), "eth0")[1], "1.0 KB/s");
+    assert!(texto(&out).contains("últimos 15 s"), "{}", texto(&out));
+}
+
+#[test]
 fn la_serie_por_dias_pone_cada_dato_en_su_dia_local() {
     // 12-dic 20:00 en Ecuador: en UTC ya es 13-dic, y antes salía con fecha del 12 lo
     // que era del 13.

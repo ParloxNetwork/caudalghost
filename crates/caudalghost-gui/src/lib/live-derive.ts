@@ -3,10 +3,10 @@ export interface AppDelta { app: string; rx: number; tx: number; }
 export interface AppRemoteDelta { app: string; host: string; rx: number; tx: number; }
 export interface Sample { ts: number; deltas: IfaceDelta[]; apps: AppDelta[]; flows?: AppRemoteDelta[]; }
 
-/** Segundos que abarca la ventana (una muestra por segundo); nunca 0, para poder dividir. */
-export const windowSecs = (samples: Sample[]) => Math.max(1, samples.length);
-
-/** Convierte totales de la ventana en tasas. Todo lo que se rotule «/s» pasa por aquí. */
+/**
+ * Convierte totales de la ventana en tasas. Todo lo que se rotule «/s» pasa por aquí. Los
+ * segundos los da el backend (`live.secs`), a partir de las marcas de tiempo.
+ */
 export const perSecond = <T extends { rx: number; tx: number }>(rows: T[], secs: number): T[] =>
   rows.map((r) => ({ ...r, rx: r.rx / secs, tx: r.tx / secs }));
 

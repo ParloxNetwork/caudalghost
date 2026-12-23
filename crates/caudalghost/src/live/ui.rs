@@ -667,10 +667,7 @@ pub fn draw_apps(frame: &mut Frame, model: &LiveModel, area: Rect) {
             !filtro_activo || crate::live::state::nombre_coincide(app, &model.filtro)
         })
         .collect();
-    let secs = model
-        .samples
-        .len()
-        .clamp(1, crate::live::state::PANEL_WINDOW_SECS) as u64;
+    let secs = model.segundos_panel();
     let max = apps.iter().map(|(_, rx, tx)| rx + tx).max().unwrap_or(0);
     let enfocado = model.focus == Focus::Apps;
     // Aviso de filas ocultas: si hay más apps que espacio visible, se reserva la
@@ -1084,10 +1081,7 @@ pub fn draw_hist_ifaces(frame: &mut Frame, model: &LiveModel, area: Rect) {
 /// Panel de interfaces con tasas, sparkline y (si existe) IP en gris indentada.
 pub fn draw_ifaces(frame: &mut Frame, model: &LiveModel, area: Rect) {
     let filtro_activo = !model.filtro.is_empty() && model.focus == Focus::Interfaces;
-    let secs = model
-        .samples
-        .len()
-        .clamp(1, crate::live::state::PANEL_WINDOW_SECS) as u64;
+    let secs = model.segundos_panel();
     let max_lines = area.height.saturating_sub(2) as usize; // dentro de los bordes
     let mut lines: Vec<Line> = Vec::new();
     let enfocado = model.focus == Focus::Interfaces;

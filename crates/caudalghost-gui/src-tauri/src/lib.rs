@@ -11,6 +11,8 @@ struct LiveUpdate {
     ebpf: bool,
     version: String,
     samples: Vec<Sample>,
+    /// Segundos que abarcan `samples`: para mostrar sus totales como tasa.
+    secs: u64,
     /// Interfaces que cuentan en el total (gráfica y tasa); el resto solo se lista.
     suman: Vec<String>,
     iface_ips: std::collections::HashMap<String, String>,
@@ -35,6 +37,7 @@ fn poll() -> LiveUpdate {
                     .cuentan(vistas.map(|d| d.iface.as_str()))
                     .into_iter()
                     .collect(),
+                secs: caudalghost_core::types::segundos(&samples),
                 samples,
                 iface_ips: iface_ips(),
                 reason: ipc::ConnReason::Ok,
@@ -52,6 +55,7 @@ fn poll() -> LiveUpdate {
                 ebpf: false,
                 version: String::new(),
                 samples: vec![],
+                secs: 1,
                 suman: vec![],
                 iface_ips: Default::default(),
                 reason,

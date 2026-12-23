@@ -150,6 +150,12 @@ impl LiveModel {
         (rx, tx)
     }
 
+    /// Segundos que abarca la ventana de los paneles, para mostrar sus totales como tasa.
+    pub fn segundos_panel(&self) -> u64 {
+        let start = self.samples.len().saturating_sub(PANEL_WINDOW_SECS);
+        caudalghost_core::types::segundos(&self.samples[start..])
+    }
+
     /// Tasa del último segundo: (rx, tx).
     pub fn current_rate(&self) -> (u64, u64) {
         match self.samples.last() {

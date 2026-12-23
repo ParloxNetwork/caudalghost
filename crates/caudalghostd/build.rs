@@ -16,7 +16,9 @@ fn main() -> anyhow::Result<()> {
     // modo solo-interfaz. No es para distribuir (build-debs.sh lo rechaza).
     println!("cargo:rerun-if-env-changed=CAUDALGHOST_SIN_EBPF");
     if std::env::var_os("CAUDALGHOST_SIN_EBPF").is_some() {
-        println!("cargo:warning=daemon SIN la pieza eBPF (CAUDALGHOST_SIN_EBPF): solo para pruebas");
+        println!(
+            "cargo:warning=daemon SIN la pieza eBPF (CAUDALGHOST_SIN_EBPF): solo para pruebas"
+        );
         let salida = std::path::Path::new(&std::env::var("OUT_DIR")?).join("bpf");
         return std::fs::write(salida, []).context("no pude escribir el objeto BPF vacío");
     }

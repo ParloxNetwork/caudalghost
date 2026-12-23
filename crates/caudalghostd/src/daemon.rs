@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].rx, rows[0].tx), (1000, 50));
         // La vista en vivo recibió las tres muestras.
-        assert_eq!(ring.lock().unwrap().last(10).len(), 3);
+        assert_eq!(ring.lock().unwrap().ultimos(600, 600).len(), 3);
     }
 
     #[test]
@@ -243,7 +243,7 @@ mod tests {
             "tick debe degradar, no propagar el error de maintain"
         );
         // La vista en vivo sigue recibiendo muestras pese al fallo de mantenimiento.
-        assert_eq!(ring.lock().unwrap().last(10).len(), 1);
+        assert_eq!(ring.lock().unwrap().ultimos(600, 600).len(), 1);
     }
 
     #[test]
@@ -271,7 +271,7 @@ mod tests {
             tx: 10,
         }]);
         d.tick(vec![c("eth0", 0, 0)], 61).unwrap(); // el sample de ts=61 lleva las apps
-        let samples = ring.lock().unwrap().last(10);
+        let samples = ring.lock().unwrap().ultimos(600, 600);
         assert!(samples
             .last()
             .unwrap()
@@ -329,7 +329,7 @@ mod tests {
             tx: 10,
         }]);
         d.tick(vec![c("eth0", 0, 0)], 61).unwrap(); // el sample de ts=61 lleva los flows
-        let samples = ring.lock().unwrap().last(10);
+        let samples = ring.lock().unwrap().ultimos(600, 600);
         assert!(samples
             .last()
             .unwrap()

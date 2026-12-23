@@ -34,7 +34,7 @@ fn escenario() -> (Connection, Verdad) {
     let conn = storage::open(Path::new(":memory:")).unwrap();
     let (mut azar, mut verdad) = (Azar(3), Verdad::new());
     let txn = conn.unchecked_transaction().unwrap();
-    let mut ts = (NOW - 130 * DIA) / 60 * 60;
+    let mut ts = (NOW - 130 * DIA) / 60 * 60 + 900; // la última cae en la hora en curso
     while ts < NOW - 60 {
         let vpn = azar.hasta(1_000) as u64;
         let filas = [
@@ -115,6 +115,12 @@ fn dias_seguidos_suman_lo_mismo_que_el_rango_entero() {
 #[test]
 fn la_serie_de_un_anio_incluye_la_hora_en_curso() {
     let (conn, verdad) = escenario();
+    let hora_en_curso = NOW / HORA * HORA;
+    assert_ne!(
+        suma_real(&verdad, hora_en_curso, NOW),
+        (0, 0),
+        "el escenario debe cubrirla"
+    );
     let a = NOW - 365 * DIA;
     assert_eq!(
         serie(&conn, a, NOW, Bucket::Day),

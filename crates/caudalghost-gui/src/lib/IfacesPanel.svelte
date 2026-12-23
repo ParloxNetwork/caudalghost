@@ -1,8 +1,8 @@
 <script lang="ts">
   import { live } from '#lib/live.svelte.ts';
-  import { ifaceRows, perSecond, windowSecs } from '#lib/live-derive.ts';
+  import { ifaceRows, perSecond } from '#lib/live-derive.ts';
   import { formatUnits } from '#lib/format.ts';
-  const rows = $derived(perSecond(ifaceRows(live.samples, live.suman, live.showAll), windowSecs(live.samples)));
+  const rows = $derived(perSecond(ifaceRows(live.samples, live.suman, live.showAll), live.secs));
   const BARS = '▁▂▃▄▅▆▇█';
   function spark(serie: number[]): string {
     const m = Math.max(1, ...serie);

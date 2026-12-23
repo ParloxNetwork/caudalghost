@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { throughputSeries, currentRate, topApps, topHosts, ifaceRows, windowSecs, perSecond, type Sample } from './live-derive';
+import { throughputSeries, currentRate, topApps, topHosts, ifaceRows, perSecond, type Sample } from './live-derive';
 
 const S: Sample[] = [
   { ts: 1, deltas: [{ iface: 'eth0', rx: 10, tx: 5 }, { iface: 'lo', rx: 99, tx: 99 }], apps: [{ app: 'firefox', rx: 8, tx: 4 }], flows: [{ app: 'firefox', host: 'github.com', rx: 5, tx: 2 }] },
@@ -13,12 +13,6 @@ test('la gráfica y la tasa solo suman lo que cuenta en el total', () => {
   expect(currentRate(S, FISICAS)).toEqual({ rx: 120, tx: 55 });
   expect(throughputSeries(CON_VPN, ['wlan0'])).toEqual({ ts: [1], rx: [105], tx: [11] });
   expect(currentRate(CON_VPN, ['wlan0'])).toEqual({ rx: 105, tx: 11 });
-});
-test('la ventana son los segundos que hay', () => {
-  const n = (k: number): Sample[] => Array.from({ length: k }, (_, i) => ({ ts: i, deltas: [], apps: [] }));
-  expect(windowSecs(n(0))).toBe(1); // nunca divide entre cero
-  expect(windowSecs(n(12))).toBe(12);
-  expect(windowSecs(n(60))).toBe(60);
 });
 test('un total de la ventana se muestra por segundo dividido entre la ventana', () => {
   // 6 MB en 60 s son 100 kB/s, no 6 MB/s.
