@@ -8,9 +8,10 @@ límites) tiene el proyecto.
 
 ## Reportar una vulnerabilidad
 
-- **Escribe a:** **jonathan@parlox.net** (asunto con el prefijo `[security]`). Si lo prefieres, puedes cifrar
+- **Desde GitHub, en privado:** [Report a vulnerability](https://github.com/ParloxNetwork/caudalghost/security/advisories/new).
+- **O por correo:** **jonathan@parlox.net** (asunto con el prefijo `[security]`). Si lo prefieres, puedes cifrar
   el correo con GPG hacia esa dirección.
-- **No abras un issue público** para fallos de seguridad; usa el correo para divulgación coordinada.
+- **No abras un issue público** para fallos de seguridad: las dos vías de arriba permiten coordinar la divulgación.
 - Incluye: versión afectada, edición (escritorio/servidor), pasos para reproducir e impacto estimado.
 - **Qué esperar:** acuse de recibo lo antes posible; trabajamos el arreglo y coordinamos la publicación
   contigo. El proyecto es **pre-1.0** y sin programa de recompensas, pero tu reporte se agradece y se acredita
@@ -68,8 +69,9 @@ are part of the design, not an afterthought.
 
 ### Reporting a vulnerability
 
-- **Email:** **jonathan@parlox.net** (prefix the subject with `[security]`). You may encrypt the email with GPG.
-- **Do not open a public issue** for security bugs; use email for coordinated disclosure.
+- **On GitHub, privately:** [Report a vulnerability](https://github.com/ParloxNetwork/caudalghost/security/advisories/new).
+- **Or by email:** **jonathan@parlox.net** (prefix the subject with `[security]`). You may encrypt the email with GPG.
+- **Do not open a public issue** for security bugs: both channels above allow coordinated disclosure.
 - Include: affected version, edition (desktop/server), reproduction steps, and estimated impact.
 - **What to expect:** acknowledgment as soon as possible; we work the fix and coordinate disclosure with you.
   The project is **pre-1.0** with no bounty program, but reports are appreciated and credited (if you wish) in
