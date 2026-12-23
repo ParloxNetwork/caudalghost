@@ -1,3 +1,4 @@
+use crate::iface::Clase;
 use serde::{Deserialize, Serialize};
 
 /// Contadores absolutos de una interfaz en un instante (lectura cruda de sysfs).
@@ -6,6 +7,8 @@ pub struct IfaceCounters {
     pub iface: String,
     pub rx_bytes: u64,
     pub tx_bytes: u64,
+    /// Física, virtual o loopback: decide si suma en el total de red.
+    pub clase: Clase,
 }
 
 /// Bytes movidos por una interfaz en un intervalo.

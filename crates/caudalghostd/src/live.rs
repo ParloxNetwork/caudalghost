@@ -1,3 +1,4 @@
+use caudalghost_core::iface::Clases;
 use caudalghost_core::types::Sample;
 use std::collections::VecDeque;
 
@@ -5,6 +6,7 @@ use std::collections::VecDeque;
 pub struct LiveRing {
     cap: usize,
     buf: VecDeque<Sample>,
+    clases: Clases,
 }
 
 impl LiveRing {
@@ -12,7 +14,17 @@ impl LiveRing {
         Self {
             cap,
             buf: VecDeque::with_capacity(cap),
+            clases: Clases::default(),
         }
+    }
+
+    /// Clase de cada interfaz vista (viaja con las muestras a los clientes).
+    pub fn clases(&self) -> &Clases {
+        &self.clases
+    }
+
+    pub fn clases_mut(&mut self) -> &mut Clases {
+        &mut self.clases
     }
 
     pub fn push(&mut self, s: Sample) {

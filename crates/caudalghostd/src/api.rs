@@ -203,8 +203,11 @@ fn dispatch(
             ebpf: ebpf_active,
         },
         Request::Snapshot { seconds } => {
-            let samples = ring.lock().unwrap().last(seconds.min(3600) as usize);
-            Response::Snapshot { samples }
+            let ring = ring.lock().unwrap();
+            Response::Snapshot {
+                samples: ring.last(seconds.min(3600) as usize),
+                clases: ring.clases().clone(),
+            }
         }
         Request::TotalApps { start, end } => match storage::open(Path::new(db_path)) {
             Ok(conn) => match storage::query_total_apps(&conn, start, end, epoch_now()) {
@@ -221,8 +224,10 @@ fn dispatch(
             // Cada consulta abre su propia conexión de lectura: WAL permite
             // lectores concurrentes con el escritor del daemon.
             match storage::open(Path::new(db_path)) {
-                Ok(conn) => match storage::query_total(&conn, start, end, epoch_now()) {
-                    Ok(rows) => Response::Total { rows },
+                Ok(conn) => match storage::query_total(&conn, start, end, epoch_now())
+                    .and_then(|rows| Ok((rows, storage::leer_clases(&conn)?)))
+                {
+                    Ok((rows, clases)) => Response::Total { rows, clases },
                     Err(e) => Response::Error {
                         message: e.to_string(),
                     },
@@ -341,7 +346,7 @@ mod tests {
             Response::Pong { ebpf: false, .. }
         ));
         match pide(&sock, &Request::Snapshot { seconds: 10 }) {
-            Response::Snapshot { samples } => assert_eq!(samples.len(), 1),
+            Response::Snapshot { samples, .. } => assert_eq!(samples.len(), 1),
             other => panic!("respuesta inesperada: {other:?}"),
         }
         match pide(
@@ -351,7 +356,7 @@ mod tests {
                 end: i64::MAX,
             },
         ) {
-            Response::Total { rows } => {
+            Response::Total { rows, .. } => {
                 assert_eq!(rows.len(), 1);
                 assert_eq!((rows[0].rx, rows[0].tx), (500, 50));
             }
@@ -395,6 +400,44 @@ mod tests {
         reader.read_line(&mut resp).unwrap();
         let parsed: Response = serde_json::from_str(&resp).unwrap();
         assert!(matches!(parsed, Response::Error { .. }));
+    }
+
+    #[test]
+    fn total_y_snapshot_dicen_la_clase_de_cada_interfaz() {
+        use caudalghost_core::iface::Clase;
+        let (dir, sock) = arranca_servidor();
+        let conn = storage::open(&dir.path().join("t.db")).unwrap();
+        conn.execute("INSERT INTO day_iface VALUES (86400, 'corp0', 450, 40)", [])
+            .unwrap();
+        storage::guardar_clase(&conn, "corp0", Clase::Virtual).unwrap();
+        let Response::Total { rows, clases } = pide(
+            &sock,
+            &Request::Total {
+                start: 0,
+                end: i64::MAX,
+            },
+        ) else {
+            panic!("no es Total")
+        };
+        assert_eq!(rows.len(), 2, "se listan las dos");
+        assert_eq!(clases.de("corp0"), Clase::Virtual);
+        assert_eq!(clases.total(&rows), (500, 50), "pero solo suma la física");
+        // La serie del mismo rango da la misma cifra.
+        let Response::Series { points } = pide(
+            &sock,
+            &Request::Series {
+                start: 0,
+                end: i64::MAX,
+                bucket: Bucket::Day,
+            },
+        ) else {
+            panic!("no es Series")
+        };
+        assert_eq!((points[0].rx, points[0].tx), (500, 50));
+        assert!(matches!(
+            pide(&sock, &Request::Snapshot { seconds: 10 }),
+            Response::Snapshot { .. }
+        ));
     }
 
     #[test]

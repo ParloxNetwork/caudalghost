@@ -20,7 +20,7 @@ pub fn apply_pong(model: &mut LiveModel, resp: &Response) {
 
 /// Aplica una respuesta Snapshot al modelo (samples de la ventana).
 pub fn apply_snapshot(model: &mut LiveModel, resp: &Response) {
-    if let Response::Snapshot { samples } = resp {
+    if let Response::Snapshot { samples, .. } = resp {
         model.samples = samples.clone();
         model.connected = true;
     }
@@ -33,7 +33,7 @@ pub fn mark_disconnected(model: &mut LiveModel) {
 
 /// Aplica una respuesta Total (interfaces) al histórico acumulado.
 pub fn apply_total_ifaces(model: &mut LiveModel, resp: &Response) {
-    if let Response::Total { rows } = resp {
+    if let Response::Total { rows, .. } = resp {
         model.hist_ifaces = rows.clone();
     }
 }
@@ -322,6 +322,7 @@ mod tests {
                 apps: vec![],
                 flows: vec![],
             }],
+            clases: Default::default(),
         };
         apply_pong(&mut m, &pong);
         apply_snapshot(&mut m, &snap);
@@ -348,6 +349,7 @@ mod tests {
                 rx: 5000,
                 tx: 600,
             }],
+            clases: Default::default(),
         };
         apply_total_apps(&mut m, &ra);
         apply_total_ifaces(&mut m, &ri);

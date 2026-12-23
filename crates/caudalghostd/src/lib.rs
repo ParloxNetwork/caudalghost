@@ -15,6 +15,7 @@ pub mod preflight;
 pub mod resolve;
 pub mod rollup;
 pub mod storage;
+pub mod tramos;
 
 use clap::Parser;
 use live::LiveRing;

@@ -1,6 +1,5 @@
-use crate::storage::{
-    Family, APP_FAMILY, HOUR_RETENTION_SECS, IFACE_FAMILY, MINUTE_RETENTION_SECS,
-};
+use crate::storage::{Family, APP_FAMILY, IFACE_FAMILY, REMOTE_CAPAS};
+use crate::tramos::Capas;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 
@@ -43,14 +42,13 @@ pub fn maintain(conn: &Connection, now: i64) -> rusqlite::Result<()> {
     for fam in [&IFACE_FAMILY, &APP_FAMILY] {
         rollup_hours(conn, fam, now)?;
         rollup_days(conn, fam, now)?;
-        prune(conn, fam, now)?;
+        prune(conn, &fam.capas(), now)?;
     }
     // Familia app_remote: dimensión compuesta (app, remote) con top-N reaplicado;
     // mismo orden obligatorio horas→días→poda. Retención desacoplada (7 d / 90 d / ∞).
     rollup_app_remote_hours(conn, now)?;
     rollup_app_remote_days(conn, now)?;
-    prune_app_remote(conn, now)?;
-    Ok(())
+    prune(conn, &REMOTE_CAPAS, now)
 }
 
 fn rollup_app_remote_hours(conn: &Connection, now: i64) -> rusqlite::Result<()> {
@@ -140,19 +138,6 @@ fn rollup_app_remote_level(
     meta_set(conn, wm_key, floor)
 }
 
-fn prune_app_remote(conn: &Connection, now: i64) -> rusqlite::Result<()> {
-    use caudalghost_core::retention::{REMOTE_HOUR_RETENTION_SECS, REMOTE_MINUTE_RETENTION_SECS};
-    conn.execute(
-        "DELETE FROM minute_app_remote WHERE ts < ?1",
-        [now - REMOTE_MINUTE_RETENTION_SECS],
-    )?;
-    conn.execute(
-        "DELETE FROM hour_app_remote WHERE ts < ?1",
-        [now - REMOTE_HOUR_RETENTION_SECS],
-    )?;
-    Ok(())
-}
-
 /// Agrega minutos completos a horas para la familia dada. Solo procesa desde el watermark,
 /// y nunca la hora en curso. REPLACE reconstruye la hora entera, así que
 /// re-correr desde un watermark viejo es seguro (idempotente).
@@ -212,18 +197,21 @@ fn rollup_days(conn: &Connection, fam: &Family, now: i64) -> rusqlite::Result<()
     meta_set(conn, &wm_key, day_floor)
 }
 
-/// Poda por retención para la familia dada. La tabla de días no se poda jamás (histórico indefinido).
+/// Poda por retención. La tabla de días no se poda jamás (histórico indefinido).
 /// Debe invocarse después de los rollups para no borrar datos aún no agregados.
 ///
+/// Borra solo horas y días enteros (los límites son los de `Capas`, los mismos que usan
+/// las consultas): nunca queda una hora a medias que una consulta crea completa.
+///
 /// Se invoca solo vía `maintain`.
-fn prune(conn: &Connection, fam: &Family, now: i64) -> rusqlite::Result<()> {
+fn prune(conn: &Connection, capas: &Capas, now: i64) -> rusqlite::Result<()> {
     conn.execute(
-        &format!("DELETE FROM {} WHERE ts < ?1", fam.minute),
-        [now - MINUTE_RETENTION_SECS],
+        &format!("DELETE FROM {} WHERE ts < ?1", capas.minuto),
+        [capas.minutos_desde(now)],
     )?;
     conn.execute(
-        &format!("DELETE FROM {} WHERE ts < ?1", fam.hour),
-        [now - HOUR_RETENTION_SECS],
+        &format!("DELETE FROM {} WHERE ts < ?1", capas.hora),
+        [capas.horas_desde(now)],
     )?;
     Ok(())
 }
@@ -396,7 +384,7 @@ mod tests {
             now - 60,                                  // reciente → queda
         ))
         .unwrap();
-        prune(&conn, &IFACE_FAMILY, now).unwrap();
+        prune(&conn, &IFACE_FAMILY.capas(), now).unwrap();
         let m: i64 = conn
             .query_row("SELECT COUNT(*) FROM minute_iface", [], |r| r.get(0))
             .unwrap();

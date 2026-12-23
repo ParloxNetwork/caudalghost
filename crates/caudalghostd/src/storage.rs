@@ -1,8 +1,12 @@
+use caudalghost_core::iface::{Clase, Clases};
 use caudalghost_core::proto::{AppRow, SeriePoint, TotalRow};
+use caudalghost_core::retention::{REMOTE_HOUR_RETENTION_SECS, REMOTE_MINUTE_RETENTION_SECS};
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
+
+use crate::tramos::{self, Capas};
 
 pub use caudalghost_core::retention::{HOUR_RETENTION_SECS, MINUTE_RETENTION_SECS};
 
@@ -16,6 +20,28 @@ pub struct Family {
     /// Usado por rollup::maintain (Task F2a-T5).
     pub wm_suffix: &'static str,
 }
+
+impl Family {
+    /// Sus tablas con lo que conserva cada una, para repartir un rango entre ellas.
+    pub const fn capas(&self) -> Capas {
+        Capas {
+            minuto: self.minute,
+            hora: self.hour,
+            dia: self.day,
+            ret_minuto: MINUTE_RETENTION_SECS,
+            ret_hora: HOUR_RETENTION_SECS,
+        }
+    }
+}
+
+/// Capas de la dimensión host: es la más cara, así que se conserva menos tiempo.
+pub const REMOTE_CAPAS: Capas = Capas {
+    minuto: "minute_app_remote",
+    hora: "hour_app_remote",
+    dia: "day_app_remote",
+    ret_minuto: REMOTE_MINUTE_RETENTION_SECS,
+    ret_hora: REMOTE_HOUR_RETENTION_SECS,
+};
 
 pub const IFACE_FAMILY: Family = Family {
     minute: "minute_iface",
@@ -208,10 +234,40 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             rx INTEGER NOT NULL, tx INTEGER NOT NULL,
             PRIMARY KEY (ts, app, remote)
         ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS iface_clase (
+            iface TEXT PRIMARY KEY, clase TEXT NOT NULL
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY, value INTEGER NOT NULL
         );",
     )
+}
+
+/// Guarda la clase de una interfaz (física, virtual, loopback). Hay que hacerlo al
+/// verla: cuando se desconecta (un módem USB, una VPN) el kernel ya no puede decirla,
+/// y su histórico sigue ahí.
+pub fn guardar_clase(conn: &Connection, iface: &str, clase: Clase) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO iface_clase (iface, clase) VALUES (?1, ?2)
+         ON CONFLICT(iface) DO UPDATE SET clase = excluded.clase",
+        params![iface, clase.clave()],
+    )?;
+    Ok(())
+}
+
+/// Clases guardadas de todas las interfaces vistas alguna vez.
+pub fn leer_clases(conn: &Connection) -> rusqlite::Result<Clases> {
+    let mut stmt = conn.prepare_cached("SELECT iface, clase FROM iface_clase")?;
+    let filas = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut clases = Clases::default();
+    for fila in filas {
+        let (iface, clave) = fila?;
+        // Una clase desconocida (base de una versión posterior) se deduce por el nombre.
+        if let Some(clase) = Clase::de_clave(&clave) {
+            clases.poner(&iface, clase);
+        }
+    }
+    Ok(clases)
 }
 
 /// Vuelca un minuto de (app, remote). ON CONFLICT suma (reintentos tras crash).
@@ -243,10 +299,9 @@ pub fn insert_minute_app_remote(
 /// reales. Para una sola app el set está acotado a ~51 por el ingest (≪ 500).
 const TOP_REMOTES_LIMIT: usize = 500;
 
-/// Top de hosts remotos en [start, end). `app=None` → global (todas las apps);
-/// `app=Some(x)` → solo esa app. Mismas 3 ramas por capa que `query_total`,
-/// agrupando por `remote` y ordenando por tráfico desc. Retención remoto
-/// desacoplada (minuto 7 d, hora 90 d) vía `REMOTE_*_RETENTION_SECS`.
+/// Top de hosts remotos en [start, end), por tráfico descendente. `app=None` → global
+/// (todas las apps); `app=Some(x)` → solo esa app. El reparto entre capas es el de
+/// `tramos`, con la retención propia de los hosts (minuto 7 d, hora 90 d).
 pub fn query_top_remotes(
     conn: &Connection,
     start: i64,
@@ -254,54 +309,32 @@ pub fn query_top_remotes(
     app: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<Vec<(String, u64, u64)>> {
-    use caudalghost_core::retention::{REMOTE_HOUR_RETENTION_SECS, REMOTE_MINUTE_RETENTION_SECS};
-    let c1 = now - now.rem_euclid(86_400);
-    let c2 = now - now.rem_euclid(3_600);
-    let m0 = now - REMOTE_MINUTE_RETENTION_SECS;
-    let h0 = now - REMOTE_HOUR_RETENTION_SECS;
-    // Filtro de app opcional. Para que el set de parámetros coincida con el SQL,
-    // se incluye `AND app = :app` solo cuando hay filtro.
-    // Enteros (i64 que controlamos) interpolados como en `query_series`; el único
-    // parámetro ligado es `:app` (puede contener comillas) cuando hay filtro.
-    let af = if app.is_some() { "AND app = :app" } else { "" };
-    let body = if start >= m0 {
-        format!(
-            "SELECT remote, rx, tx FROM minute_app_remote WHERE ts >= {start} AND ts < {end} {af}"
-        )
-    } else if start >= h0 {
-        format!(
-            "SELECT remote, rx, tx FROM hour_app_remote WHERE ts >= {start} AND ts < MIN({end}, {c2}) {af}
-             UNION ALL
-             SELECT remote, rx, tx FROM minute_app_remote WHERE ts >= MAX({start}, {c2}) AND ts < {end} {af}"
-        )
-    } else {
-        format!(
-            "SELECT remote, rx, tx FROM day_app_remote WHERE ts >= {start} AND ts < MIN({end}, {c1}) {af}
-             UNION ALL
-             SELECT remote, rx, tx FROM hour_app_remote WHERE ts >= MAX({start}, {c1}) AND ts < MIN({end}, {c2}) {af}
-             UNION ALL
-             SELECT remote, rx, tx FROM minute_app_remote WHERE ts >= MAX({start}, {c2}) AND ts < {end} {af}"
-        )
-    };
+    let tramos = REMOTE_CAPAS.repartir(start, end, now);
+    if tramos.is_empty() {
+        return Ok(Vec::new());
+    }
+    // `:app` va ligado (puede contener comillas) y solo aparece en el SQL si hay filtro.
+    let filtro = if app.is_some() { "AND app = :app" } else { "" };
     let sql = format!(
-        "SELECT remote, SUM(rx), SUM(tx) FROM ({body}) GROUP BY remote \
-         ORDER BY SUM(rx)+SUM(tx) DESC LIMIT {TOP_REMOTES_LIMIT}"
+        "SELECT remote, SUM(rx), SUM(tx) FROM ({}) GROUP BY remote \
+         ORDER BY SUM(rx)+SUM(tx) DESC LIMIT {TOP_REMOTES_LIMIT}",
+        tramos::sql("remote, rx, tx", &tramos, filtro)
     );
     let mut stmt = conn.prepare_cached(&sql)?;
-    let map = |r: &rusqlite::Row| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)? as u64,
-            r.get::<_, i64>(2)? as u64,
-        ))
+    let filas = match app {
+        Some(a) => stmt.query_map(rusqlite::named_params! { ":app": a }, fila_rx_tx)?,
+        None => stmt.query_map([], fila_rx_tx)?,
     };
-    let rows = match app {
-        Some(a) => stmt
-            .query_map(rusqlite::named_params! { ":app": a }, map)?
-            .collect::<Result<Vec<_>, _>>()?,
-        None => stmt.query_map([], map)?.collect::<Result<Vec<_>, _>>()?,
-    };
-    Ok(rows)
+    filas.collect()
+}
+
+/// Lee una fila `(nombre, SUM(rx), SUM(tx))`.
+fn fila_rx_tx(r: &rusqlite::Row) -> rusqlite::Result<(String, u64, u64)> {
+    Ok((
+        r.get(0)?,
+        r.get::<_, i64>(1)? as u64,
+        r.get::<_, i64>(2)? as u64,
+    ))
 }
 
 /// Vuelca el acumulado de un minuto en la tabla de la familia dada.
@@ -351,19 +384,8 @@ pub fn insert_minute_apps(
 
 /// Totales por dimensión en [start, end), usando la familia indicada.
 ///
-/// Tres ramas según la antigüedad de start:
-/// 1. start dentro de la retención de minutos (~90 días): SOLO tabla minute.
-///    Exacta para cualquier frontera — la capa fina tiene todos los datos
-///    (la poda no toca los últimos 90 días) y los rollups no borran minutos.
-/// 2. start dentro de la retención de horas (~2 años): hora [start, C2)
-///    ∪ minuto [C2, end). Cabeza no alineada a hora → cuantización ≤1 h
-///    sobre una ventana ≥90 días (error ≤0,05%): se descarta el bucket parcial.
-/// 3. start más viejo: día [start, C1) ∪ hora [C1, C2)
-///    ∪ minuto [C2, end). Cuantización ≤1 día sobre ventana ≥2 años.
-///
-/// C1 = inicio del día UTC en curso; C2 = inicio de la hora en curso.
-/// Invariante (mantenido por rollup::maintain en cada minuto y al arrancar):
-/// tabla hora completa hasta C2, tabla día completa hasta C1.
+/// Exacto mientras haya minutos (~90 días). Más atrás, los bordes caen en la hora o en
+/// el día UTC más cercano, que es lo más fino que se conserva (ver `tramos`).
 fn query_total_family(
     conn: &Connection,
     fam: &Family,
@@ -371,98 +393,22 @@ fn query_total_family(
     end: i64,
     now: i64,
 ) -> rusqlite::Result<Vec<(String, u64, u64)>> {
-    let c1 = now - now.rem_euclid(86_400);
-    let c2 = now - now.rem_euclid(3_600);
-    let m0 = now - MINUTE_RETENTION_SECS;
-    let h0 = now - HOUR_RETENTION_SECS;
-    let dim = fam.dim;
-    let minute = fam.minute;
-    let hour = fam.hour;
-    let day = fam.day;
-    if start >= m0 {
-        // Rama 1: la capa de minutos es exacta para cualquier frontera.
-        let sql = format!(
-            "SELECT {dim}, SUM(rx), SUM(tx) FROM {minute}
-              WHERE ts >= ?1 AND ts < ?2
-              GROUP BY {dim} ORDER BY {dim}",
-        );
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let rows = stmt
-            .query_map(params![start, end], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    } else if start >= h0 {
-        // Rama 2: hora [start, C2) ∪ minuto [C2, end).
-        // El clamp MIN(?2, ?3) / MAX(?1, ?3) preserva la corrección si end < C2.
-        let sql = format!(
-            "SELECT {dim}, SUM(rx), SUM(tx) FROM (
-                SELECT {dim}, rx, tx FROM {hour}
-                  WHERE ts >= ?1 AND ts < MIN(?2, ?3)
-                UNION ALL
-                SELECT {dim}, rx, tx FROM {minute}
-                  WHERE ts >= MAX(?1, ?3) AND ts < ?2
-             ) GROUP BY {dim} ORDER BY {dim}",
-        );
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let rows = stmt
-            .query_map(params![start, end, c2], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    } else {
-        // Rama 3: día [start, C1) ∪ hora [C1, C2) ∪ minuto [C2, end).
-        let sql = format!(
-            "SELECT {dim}, SUM(rx), SUM(tx) FROM (
-                SELECT {dim}, rx, tx FROM {day}
-                  WHERE ts >= ?1 AND ts < MIN(?2, ?4)
-                UNION ALL
-                SELECT {dim}, rx, tx FROM {hour}
-                  WHERE ts >= MAX(?1, ?4) AND ts < MIN(?2, ?3)
-                UNION ALL
-                SELECT {dim}, rx, tx FROM {minute}
-                  WHERE ts >= MAX(?1, ?3) AND ts < ?2
-             ) GROUP BY {dim} ORDER BY {dim}",
-        );
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let rows = stmt
-            .query_map(params![start, end, c2, c1], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+    let tramos = fam.capas().repartir(start, end, now);
+    if tramos.is_empty() {
+        return Ok(Vec::new());
     }
+    let dim = fam.dim;
+    let sql = format!(
+        "SELECT {dim}, SUM(rx), SUM(tx) FROM ({}) GROUP BY {dim} ORDER BY {dim}",
+        tramos::sql(&format!("{dim}, rx, tx"), &tramos, "")
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let filas = stmt.query_map([], fila_rx_tx)?;
+    filas.collect()
 }
 
-/// Totales por interfaz en [start, end).
-///
-/// Tres ramas según la antigüedad de start:
-/// 1. start dentro de la retención de minutos (~90 días): SOLO minute_iface.
-///    Exacta para cualquier frontera — la capa fina tiene todos los datos
-///    (la poda no toca los últimos 90 días) y los rollups no borran minutos.
-/// 2. start dentro de la retención de horas (~2 años): hour_iface [start, C2)
-///    ∪ minute_iface [C2, end). Cabeza no alineada a hora → cuantización ≤1 h
-///    sobre una ventana ≥90 días (error ≤0,05%): se descarta el bucket parcial.
-/// 3. start más viejo: day_iface [start, C1) ∪ hour_iface [C1, C2)
-///    ∪ minute_iface [C2, end). Cuantización ≤1 día sobre ventana ≥2 años.
-///
-/// C1 = inicio del día UTC en curso; C2 = inicio de la hora en curso.
-/// Invariante (mantenido por rollup::maintain en cada minuto y al arrancar):
-/// hour_iface completo hasta C2, day_iface completo hasta C1.
+/// Totales por interfaz en [start, end), una fila por cada una. Para el total de red no
+/// hay que sumarlas todas: ver `caudalghost_core::iface`.
 pub fn query_total(
     conn: &Connection,
     start: i64,
@@ -477,10 +423,6 @@ pub fn query_total(
 }
 
 /// Totales por aplicación en [start, end).
-///
-/// Mismas tres ramas por antigüedad que query_total, aplicadas sobre las
-/// tablas minute_app / hour_app / day_app.
-/// Usado por el API en T9 (TotalApps).
 pub fn query_total_apps(
     conn: &Connection,
     start: i64,
@@ -494,24 +436,15 @@ pub fn query_total_apps(
         .collect())
 }
 
-/// Serie temporal del caudal (todas las interfaces sumadas) en [start, end),
-/// re-bucketizada a la granularidad `bucket`.
+/// Serie temporal del caudal de red en [start, end), por cubos de `bucket`.
 ///
-/// Elige la tabla fuente por la antigüedad de `start` (la más fina que aún
-/// conserva datos): `minute_iface` (≤90d) · `hour_iface` (≤2a) · `day_iface`
-/// (resto), y agrupa por `(ts/bucket_secs)*bucket_secs`. Exige
-/// `bucket ≥ granularidad de la fuente`: pedir minutos sobre datos ya
-/// compactados a hora/día es un error (esa granularidad fina ya no existe).
+/// Suma solo las interfaces que cuentan en el total (`caudalghost_core::iface`) y usa
+/// los mismos tramos que `query_total`: para un mismo rango, la suma de la serie es el
+/// total. Pedir un cubo más fino que lo que se conserva (minutos de hace un año) es un
+/// error: esa granularidad ya no existe, y nunca se interpola.
 ///
-/// **Limitaciones conscientes v1 (una sola tabla fuente, sin composición
-/// multi-capa como `query_total_family`):**
-/// - Suma todas las interfaces (filtrado de loopback = refinamiento futuro).
-/// - La cabeza no alineada cae en su cubo `floor`.
-/// - Si `start` excede la retención de la fuente (>90d ⇒ fuente hora; >2a ⇒
-///   fuente día), el cubo PARCIAL en curso del extremo derecho aún vive en una
-///   capa más fina sin rolar y NO aparece. El grueso de la serie es exacto y la
-///   vista en vivo cubre "ahora"; nunca se interpola (principio 6). La exactitud
-///   total exigiría componer capas para la cola (refinamiento futuro).
+/// Los cubos se alinean a UTC; el cliente pliega los días a su hora local
+/// (`caudalghost_core::serie`).
 pub fn query_series(
     conn: &Connection,
     start: i64,
@@ -519,39 +452,47 @@ pub fn query_series(
     bucket: caudalghost_core::proto::Bucket,
     now: i64,
 ) -> anyhow::Result<Vec<SeriePoint>> {
-    let m0 = now - MINUTE_RETENTION_SECS;
-    let h0 = now - HOUR_RETENTION_SECS;
-    let (table, src_secs) = if start >= m0 {
-        (IFACE_FAMILY.minute, 60_i64)
-    } else if start >= h0 {
-        (IFACE_FAMILY.hour, 3_600_i64)
-    } else {
-        (IFACE_FAMILY.day, 86_400_i64)
+    let tramos = IFACE_FAMILY.capas().repartir(start, end, now);
+    let Some(gran) = tramos.iter().map(|t| t.gran).max() else {
+        return Ok(Vec::new());
     };
     let b = bucket.secs();
-    if b < src_secs {
+    if b < gran {
         anyhow::bail!(
-            "granularidad de {b}s no disponible para ese rango (la fuente es de {src_secs}s)"
+            "granularidad de {b}s no disponible para ese rango (la fuente es de {gran}s)"
         );
     }
-    // `b` es un i64 de Bucket::secs() (enum cerrado) y `table` una constante de
-    // IFACE_FAMILY: ninguno es input de usuario → el format! es seguro.
     let sql = format!(
-        "SELECT (ts/{b})*{b} AS bk, SUM(rx), SUM(tx) FROM {table}
-          WHERE ts >= ?1 AND ts < ?2
-          GROUP BY bk ORDER BY bk"
+        "SELECT (ts/{b})*{b} AS bk, iface, SUM(rx), SUM(tx) FROM ({}) \
+         GROUP BY bk, iface ORDER BY bk",
+        tramos::sql("ts, iface, rx, tx", &tramos, "")
     );
     let mut stmt = conn.prepare_cached(&sql)?;
-    let pts = stmt
-        .query_map(params![start, end], |r| {
-            Ok(SeriePoint {
-                ts: r.get::<_, i64>(0)?,
-                rx: r.get::<_, i64>(1)? as u64,
-                tx: r.get::<_, i64>(2)? as u64,
-            })
+    let filas = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? as u64,
+                r.get::<_, i64>(3)? as u64,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(pts)
+    let suman = leer_clases(conn)?.cuentan(filas.iter().map(|(_, iface, _, _)| iface.as_str()));
+    let mut puntos: Vec<SeriePoint> = Vec::new();
+    for (ts, iface, rx, tx) in filas {
+        if !suman.contains(&iface) {
+            continue;
+        }
+        match puntos.last_mut() {
+            Some(p) if p.ts == ts => {
+                p.rx += rx;
+                p.tx += tx;
+            }
+            _ => puntos.push(SeriePoint { ts, rx, tx }),
+        }
+    }
+    Ok(puntos)
 }
 
 #[cfg(test)]
@@ -820,7 +761,8 @@ mod tests {
         let now = 86_401_800_i64; // C1 = C2 = 86_400_000 (00:30 del día 1000)
         let start = now - 800 * 86_400; // = 17_281_800, fuera de retención de horas (730d)
         conn.execute_batch(
-            "INSERT INTO day_iface VALUES (17280000, 'eth0', 999, 99);   -- antes de start → fuera
+            "INSERT INTO day_iface VALUES (17193600, 'eth0', 999, 99);   -- el día anterior → fuera
+             INSERT INTO day_iface VALUES (17280000, 'eth0', 40, 4);     -- start cae 30 min dentro → cuenta
              INSERT INTO day_iface VALUES (17366400, 'eth0', 50, 5);     -- dentro
              INSERT INTO day_iface VALUES (86313600, 'eth0', 300, 30);   -- día 999, dentro de [start, C1)
              INSERT INTO hour_iface VALUES (86396400, 'eth0', 888, 88);  -- su día YA está en day → no double-count
@@ -829,7 +771,7 @@ mod tests {
         .unwrap();
         let rows = query_total(&conn, start, now, now).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].rx, rows[0].tx), (360, 36)); // 50+300+10
+        assert_eq!((rows[0].rx, rows[0].tx), (400, 40)); // 40+50+300+10
     }
 
     #[test]

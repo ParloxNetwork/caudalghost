@@ -1,3 +1,4 @@
+use caudalghost_core::iface::Clase;
 use caudalghost_core::types::{IfaceCounters, IfaceDelta};
 use std::collections::HashMap;
 use std::fs;
@@ -13,10 +14,14 @@ pub fn read_counters(sysfs_net: &Path) -> std::io::Result<Vec<IfaceCounters>> {
         let rx = read_u64(&stats.join("rx_bytes"));
         let tx = read_u64(&stats.join("tx_bytes"));
         if let (Some(rx_bytes), Some(tx_bytes)) = (rx, tx) {
+            let iface = entry.file_name().to_string_lossy().into_owned();
+            let clase =
+                Clase::en_sysfs(sysfs_net, &iface).unwrap_or_else(|| Clase::por_nombre(&iface));
             out.push(IfaceCounters {
-                iface: entry.file_name().to_string_lossy().into_owned(),
+                iface,
                 rx_bytes,
                 tx_bytes,
+                clase,
             });
         }
     }
@@ -67,6 +72,7 @@ impl CounterTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use caudalghost_core::iface::Clase;
     use caudalghost_core::types::IfaceCounters;
 
     /// Imita /sys/class/net en un tempdir.
@@ -91,13 +97,53 @@ mod tests {
                 IfaceCounters {
                     iface: "eth0".into(),
                     rx_bytes: 1000,
-                    tx_bytes: 200
+                    tx_bytes: 200,
+                    clase: Clase::Fisica,
                 },
                 IfaceCounters {
                     iface: "wlan0".into(),
                     rx_bytes: 500,
-                    tx_bytes: 60
+                    tx_bytes: 60,
+                    clase: Clase::Fisica,
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn cada_interfaz_trae_su_clase_segun_el_kernel() {
+        // Como en /sys/class/net: enlaces al dispositivo real.
+        let raiz = tempfile::tempdir().unwrap();
+        let net = raiz.path().join("class/net");
+        std::fs::create_dir_all(&net).unwrap();
+        for (nombre, donde) in [
+            ("lan0", "pci0000:00"),
+            ("wg0", "virtual"),
+            ("lo", "virtual"),
+        ] {
+            let stats = raiz
+                .path()
+                .join(format!("devices/{donde}/net/{nombre}/statistics"));
+            std::fs::create_dir_all(&stats).unwrap();
+            std::fs::write(stats.join("rx_bytes"), "1").unwrap();
+            std::fs::write(stats.join("tx_bytes"), "1").unwrap();
+            std::os::unix::fs::symlink(
+                format!("../../devices/{donde}/net/{nombre}"),
+                net.join(nombre),
+            )
+            .unwrap();
+        }
+        let clases: Vec<_> = read_counters(&net)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.iface, c.clase))
+            .collect();
+        assert_eq!(
+            clases,
+            [
+                ("lan0".to_string(), Clase::Fisica),
+                ("lo".to_string(), Clase::Loopback),
+                ("wg0".to_string(), Clase::Virtual),
             ]
         );
     }
@@ -114,6 +160,7 @@ mod tests {
             iface: iface.into(),
             rx_bytes: rx,
             tx_bytes: tx,
+            clase: Clase::por_nombre(iface),
         }
     }
 

@@ -23,6 +23,9 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn new(conn: Connection, ring: Arc<Mutex<LiveRing>>) -> Self {
+        // Las clases ya conocidas, desde el primer momento (si no se pueden leer, cada
+        // interfaz se vuelve a clasificar al verla).
+        *ring.lock().unwrap().clases_mut() = storage::leer_clases(&conn).unwrap_or_default();
         Self {
             conn,
             ring,
@@ -69,6 +72,7 @@ impl Daemon {
     /// al cruzar frontera de minuto vuelca a SQLite y corre mantenimiento
     /// (barato: watermark y PK por ts).
     pub fn tick(&mut self, counters: Vec<IfaceCounters>, ts: i64) -> anyhow::Result<()> {
+        self.anotar_clases(&counters);
         let deltas = self.tracker.deltas(&counters);
         let minute = ts - ts.rem_euclid(60);
         if minute != self.minute_ts {
@@ -98,6 +102,26 @@ impl Daemon {
             flows: std::mem::take(&mut self.pending_flows),
         });
         Ok(())
+    }
+
+    /// Guarda la clase de las interfaces nuevas (o que cambiaron). Se hace al verlas y no
+    /// al cerrar el minuto: una que dure segundos también deja histórico que clasificar.
+    fn anotar_clases(&self, counters: &[IfaceCounters]) {
+        let nuevas: Vec<&IfaceCounters> = {
+            let mut ring = self.ring.lock().unwrap();
+            counters
+                .iter()
+                .filter(|c| ring.clases_mut().poner(&c.iface, c.clase))
+                .collect()
+        };
+        for c in nuevas {
+            if let Err(e) = storage::guardar_clase(&self.conn, &c.iface, c.clase) {
+                eprintln!(
+                    "caudalghostd: no pude guardar la clase de {} ({e}); se deducirá por su nombre",
+                    c.iface
+                );
+            }
+        }
     }
 
     /// Vuelca el acumulado pendiente (cierre de minuto o apagado ordenado).
@@ -142,6 +166,7 @@ mod tests {
             iface: iface.into(),
             rx_bytes: rx,
             tx_bytes: tx,
+            clase: caudalghost_core::iface::Clase::por_nombre(iface),
         }
     }
 
@@ -158,6 +183,47 @@ mod tests {
         assert_eq!((rows[0].rx, rows[0].tx), (1000, 50));
         // La vista en vivo recibió las tres muestras.
         assert_eq!(ring.lock().unwrap().last(10).len(), 3);
+    }
+
+    #[test]
+    fn la_clase_se_guarda_en_cuanto_aparece_la_interfaz() {
+        use caudalghost_core::iface::Clase;
+        let conn = storage::open(Path::new(":memory:")).unwrap();
+        let ring = Arc::new(Mutex::new(LiveRing::new(10)));
+        let mut d = Daemon::new(conn, ring.clone());
+        let vpn = |clase| IfaceCounters {
+            clase,
+            ..c("corp0", 0, 0) // el nombre no dice que es una VPN
+        };
+        d.tick(vec![vpn(Clase::Virtual)], 60).unwrap();
+        // Sin esperar al cierre del minuto: en la base y en la vista en vivo.
+        assert_eq!(
+            storage::leer_clases(d.conn()).unwrap().de("corp0"),
+            Clase::Virtual
+        );
+        assert_eq!(ring.lock().unwrap().clases().de("corp0"), Clase::Virtual);
+        // Se desconecta: su histórico conserva la clase.
+        d.tick(vec![c("eth0", 0, 0)], 61).unwrap();
+        assert_eq!(
+            storage::leer_clases(d.conn()).unwrap().de("corp0"),
+            Clase::Virtual
+        );
+        // El nombre se reutiliza para otra cosa: se corrige.
+        d.tick(vec![vpn(Clase::Fisica)], 62).unwrap();
+        assert_eq!(
+            storage::leer_clases(d.conn()).unwrap().de("corp0"),
+            Clase::Fisica
+        );
+    }
+
+    #[test]
+    fn las_clases_guardadas_estan_en_vivo_desde_el_arranque() {
+        use caudalghost_core::iface::Clase;
+        let conn = storage::open(Path::new(":memory:")).unwrap();
+        storage::guardar_clase(&conn, "corp0", Clase::Virtual).unwrap();
+        let ring = Arc::new(Mutex::new(LiveRing::new(10)));
+        let _d = Daemon::new(conn, ring.clone());
+        assert_eq!(ring.lock().unwrap().clases().de("corp0"), Clase::Virtual);
     }
 
     #[test]

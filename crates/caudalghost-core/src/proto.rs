@@ -1,3 +1,4 @@
+use crate::iface::Clases;
 use crate::types::Sample;
 use serde::{Deserialize, Serialize};
 
@@ -45,9 +46,14 @@ pub enum Response {
     },
     Snapshot {
         samples: Vec<Sample>,
+        /// Clase de cada interfaz: con ella el cliente sabe cuáles suman en el total.
+        #[serde(default)]
+        clases: Clases,
     },
     Total {
         rows: Vec<TotalRow>,
+        #[serde(default)]
+        clases: Clases,
     },
     TotalApps {
         rows: Vec<AppRow>,
@@ -134,10 +140,11 @@ mod tests {
                 rx: 1,
                 tx: 2,
             }],
+            clases: Default::default(),
         };
         let s = serde_json::to_string(&resp).unwrap();
         let back: Response = serde_json::from_str(&s).unwrap();
-        assert!(matches!(back, Response::Total { ref rows } if rows.len() == 1));
+        assert!(matches!(back, Response::Total { ref rows, .. } if rows.len() == 1));
     }
 
     #[test]
@@ -153,6 +160,21 @@ mod tests {
         let s: crate::types::Sample =
             serde_json::from_str(r#"{"ts":1,"deltas":[],"apps":[]}"#).unwrap();
         assert!(s.flows.is_empty());
+    }
+
+    #[test]
+    fn respuestas_sin_clases_son_compatibles() {
+        // Un daemon anterior no manda `clases`: se deducen por el nombre.
+        let r: Response = serde_json::from_str(
+            r#"{"type":"total","rows":[{"iface":"wlp2s0","rx":10,"tx":1},{"iface":"wg0","rx":9,"tx":1}]}"#,
+        )
+        .unwrap();
+        let Response::Total { rows, clases } = r else {
+            panic!("no es Total")
+        };
+        assert_eq!(clases.total(&rows), (10, 1));
+        let r: Response = serde_json::from_str(r#"{"type":"snapshot","samples":[]}"#).unwrap();
+        assert!(matches!(r, Response::Snapshot { ref samples, .. } if samples.is_empty()));
     }
 
     #[test]
