@@ -10,6 +10,9 @@ máquina.
 
 Requiere Ubuntu 24.04+ o Debian 13+ (64 bits), con systemd.
 
+Los dos están ya construidos en [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest). Con uno
+de ellos descargado, salta al paso 2.
+
 ## 1. Construir los paquetes
 
 Dependencias del sistema:
@@ -40,9 +43,11 @@ Los `.deb` quedan en `target/debian/`.
 
 ## 2. Instalar
 
+Desde la carpeta donde esté el `.deb` (`target/debian/`, si lo has construido):
+
 ```bash
-sudo apt install ./target/debian/caudalghost_*_amd64.deb           # escritorio
-sudo apt install ./target/debian/caudalghost-server_*_amd64.deb    # servidor
+sudo apt install ./caudalghost_*_amd64.deb           # escritorio
+sudo apt install ./caudalghost-server_*_amd64.deb    # servidor
 ```
 
 Es el único paso con privilegios. El paquete crea el usuario de sistema `caudalghost`,

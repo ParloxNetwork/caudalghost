@@ -61,8 +61,9 @@ Dos ediciones `.deb`, para Ubuntu 24.04+ y Debian 13+:
 - **Escritorio** (`caudalghost`) — daemon + CLI + GUI
 - **Servidor** (`caudalghost-server`) — daemon + CLI, sin dependencias gráficas
 
-La primera descarga pública está en preparación. Mientras tanto, construye los paquetes desde
-el código: [guía de instalación](dist/INSTALL.md).
+Descárgalas de [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest) e instala con
+`sudo apt install ./caudalghost_*_amd64.deb`. Para construirlas desde el código, sigue la
+[guía de instalación](dist/INSTALL.md).
 
 ### 📏 Qué mide el total
 
@@ -123,7 +124,7 @@ $ caudalghost serie hoy      # "hoy" = today
 └─────────────┴───────────┴───────────┴───────────┘
 ```
 
-<sub>*(sample data — the interface is currently Spanish; an English UI is planned)*</sub>
+<sub>*(sample data; the interface is in Spanish)*</sub>
 
 ### 📦 Install
 
@@ -132,7 +133,8 @@ Two `.deb` editions, for Ubuntu 24.04+ and Debian 13+:
 - **Desktop** (`caudalghost`) — daemon + CLI + GUI
 - **Server** (`caudalghost-server`) — daemon + CLI, no graphical dependencies
 
-The first public download is on its way. Until then, build the packages from source:
+Download them from [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest) and install with
+`sudo apt install ./caudalghost_*_amd64.deb`. To build them from source, follow the
 [install guide (Spanish)](dist/INSTALL.md).
 
 ### 📏 What the total counts
