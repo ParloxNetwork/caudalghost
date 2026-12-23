@@ -1,3 +1,5 @@
+import { ORDEN, ordenar } from './orden';
+
 export interface IfaceDelta { iface: string; rx: number; tx: number; }
 export interface AppDelta { app: string; rx: number; tx: number; }
 export interface AppRemoteDelta { app: string; host: string; rx: number; tx: number; }
@@ -33,33 +35,31 @@ export function currentRate(samples: Sample[], suman: string[]) {
   return { rx, tx };
 }
 
-/** Top apps agregadas sobre la ventana, desc por total. */
-export function topApps(samples: Sample[], limit = 10) {
+/** Top apps agregadas sobre la ventana, en el orden pedido. */
+export function topApps(samples: Sample[], orden = ORDEN, limit = 10) {
   const acc = new Map<string, { rx: number; tx: number }>();
   for (const s of samples) for (const a of s.apps) {
     const e = acc.get(a.app) ?? { rx: 0, tx: 0 };
     e.rx += a.rx; e.tx += a.tx; acc.set(a.app, e);
   }
-  return [...acc].map(([app, v]) => ({ app, rx: v.rx, tx: v.tx }))
-    .sort((a, b) => (b.rx + b.tx) - (a.rx + a.tx)).slice(0, limit);
+  return ordenar([...acc].map(([app, v]) => ({ app, rx: v.rx, tx: v.tx })), orden).slice(0, limit);
 }
 
-/** Top hosts remotos (FQDN) agregados sobre la ventana, desc por total. */
-export function topHosts(samples: Sample[], limit = 10) {
+/** Top hosts remotos (FQDN) agregados sobre la ventana, en el orden pedido. */
+export function topHosts(samples: Sample[], orden = ORDEN, limit = 10) {
   const acc = new Map<string, { rx: number; tx: number }>();
   for (const s of samples) for (const f of s.flows ?? []) {
     const e = acc.get(f.host) ?? { rx: 0, tx: 0 };
     e.rx += f.rx; e.tx += f.tx; acc.set(f.host, e);
   }
-  return [...acc].map(([host, v]) => ({ host, rx: v.rx, tx: v.tx }))
-    .sort((a, b) => (b.rx + b.tx) - (a.rx + a.tx)).slice(0, limit);
+  return ordenar([...acc].map(([host, v]) => ({ host, rx: v.rx, tx: v.tx })), orden).slice(0, limit);
 }
 
 /**
  * Filas por interfaz: total rx/tx sobre la ventana + serie rx+tx por segundo (alineada).
  * Primero las que suman en el total; el loopback solo con `showAll`.
  */
-export function ifaceRows(samples: Sample[], suman: string[], showAll: boolean) {
+export function ifaceRows(samples: Sample[], suman: string[], showAll: boolean, orden = ORDEN) {
   const tot = new Map<string, { rx: number; tx: number; serie: number[] }>();
   samples.forEach((s, i) => {
     for (const d of s.deltas) if (showAll || d.iface !== 'lo') {
@@ -72,6 +72,5 @@ export function ifaceRows(samples: Sample[], suman: string[], showAll: boolean) 
       e.serie.push(d ? d.rx + d.tx : 0);
     }
   });
-  return [...tot].map(([iface, e]) => ({ iface, rx: e.rx, tx: e.tx, serie: e.serie, suma: suman.includes(iface) }))
-    .sort((a, b) => Number(b.suma) - Number(a.suma) || (b.rx + b.tx) - (a.rx + a.tx));
+  return ordenar([...tot].map(([iface, e]) => ({ iface, rx: e.rx, tx: e.tx, serie: e.serie, suma: suman.includes(iface) })), orden);
 }

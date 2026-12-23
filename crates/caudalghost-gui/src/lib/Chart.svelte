@@ -4,7 +4,7 @@
   import { untrack } from 'svelte';
   import { formatUnits, type UnitMode } from './format';
   import { chooseTier, fmtFine, fmtCoarse, coarseMidpoints, fineAxisLabels } from './axis-time';
-  import { clampTooltip } from './chart-geom';
+  import { clampTooltip, yRange } from './chart-geom';
   import { liveTicks, liveLabel, flowRange } from './live-axis';
 
   let { ts, rx, tx, units, interactive = false, xmin = undefined, xmax = undefined, flow = false }:
@@ -89,7 +89,7 @@
       height: h,
       cursor: { y: false, drag: { x: interactive, y: false, setScale: interactive } },
       legend: { show: false },
-      scales: { x: { time: true } },
+      scales: { x: { time: true }, y: { range: (_u, _min, max) => yRange(max) } },
       axes,
       series: [
         {},

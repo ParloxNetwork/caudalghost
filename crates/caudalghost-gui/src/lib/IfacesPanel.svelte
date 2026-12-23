@@ -2,7 +2,9 @@
   import { live } from '#lib/live.svelte.ts';
   import { ifaceRows, perSecond } from '#lib/live-derive.ts';
   import { formatUnits } from '#lib/format.ts';
-  const rows = $derived(perSecond(ifaceRows(live.samples, live.suman, live.showAll), live.secs));
+  import Orden from '#lib/Orden.svelte';
+  import { orden } from '#lib/orden.svelte.ts';
+  const rows = $derived(perSecond(ifaceRows(live.samples, live.suman, live.showAll, orden.ifaces), live.secs));
   const BARS = '▁▂▃▄▅▆▇█';
   function spark(serie: number[]): string {
     const m = Math.max(1, ...serie);
@@ -11,7 +13,7 @@
 </script>
 
 <section class="panel">
-  <div class="lbl">interfaces · ahora</div>
+  <div class="cab"><span class="lbl">interfaces · ahora</span><Orden bind:orden={orden.ifaces} de="las interfaces" /></div>
   <div class="scroll">
   <div class="rows">
     {#each rows as r, i (r.iface)}
@@ -32,7 +34,8 @@
 
 <style>
   .panel { background: var(--cg-surface); border: 1px solid var(--cg-border); border-radius: 10px; padding: 12px 14px; min-width: 0; position: relative; overflow: hidden; min-height: 180px; }
-  .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); margin-bottom: 8px; }
+  .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--cg-text-tertiary); }
+  .cab { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   /* Scroll interno: las interfaces nunca agrandan el layout; Apps manda la altura. */
   .scroll { position: absolute; left: 14px; right: 8px; top: 32px; bottom: 12px; overflow-y: auto; }
   .rows { display: flex; flex-direction: column; gap: 2px; }

@@ -10,3 +10,8 @@ export function clampTooltip(
   const flipY = top - boxH - GAP < 0; // no cabe arriba → va debajo
   return { left: clampedLeft, flipY };
 }
+
+/** Rango del eje de caudal: siempre desde cero, con un 10 % de aire sobre el máximo. */
+export function yRange(max: number | null): [number, number] {
+  return [0, max ? max * 1.1 : 100];
+}
