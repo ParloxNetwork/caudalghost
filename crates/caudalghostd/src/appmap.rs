@@ -75,23 +75,35 @@ fn unescape_systemd(s: &str) -> String {
     s.replace("\\x2d", "-")
 }
 
-/// Resuelve un tgid leyendo /proc: cgroup → comm → "(desconocido)".
-pub fn resolve_app(proc_root: &Path, tgid: u32) -> String {
+/// Etiqueta del tráfico que mueve el propio kernel (p. ej. un disco de red).
+pub const KERNEL: &str = "(kernel)";
+
+/// Etiqueta de lo que no se pudo atribuir.
+pub const DESCONOCIDO: &str = "(desconocido)";
+
+/// Resuelve un tgid leyendo /proc: su cgroup y, si no dice la app, su `comm`. `None` si el
+/// proceso ya no está.
+pub fn resolve_app(proc_root: &Path, tgid: u32) -> Option<String> {
     let base = proc_root.join(tgid.to_string());
     if let Ok(cg) = std::fs::read_to_string(base.join("cgroup")) {
         for line in cg.lines() {
+            // En el cgroup raíz solo viven los hilos del kernel. Mueven datos (un disco de
+            // red NFS o SMB), con nombres que cambian: van todos juntos.
+            if line == "0::/" {
+                return Some(KERNEL.to_string());
+            }
             if let Some(app) = app_from_cgroup(line) {
-                return sanitize_label(&app);
+                return Some(sanitize_label(&app));
             }
         }
     }
     if let Ok(comm) = std::fs::read_to_string(base.join("comm")) {
         let c = comm.trim();
         if !c.is_empty() {
-            return sanitize_label(c);
+            return Some(sanitize_label(c));
         }
     }
-    "(desconocido)".to_string()
+    None
 }
 
 /// Caché tgid→app: resuelve una vez por proceso y olvida los que ya no aparecen.
@@ -101,10 +113,25 @@ pub struct AppCache {
 }
 
 impl AppCache {
-    pub fn get(&mut self, proc_root: &Path, tgid: u32) -> String {
+    /// App de un proceso. `respaldo` da el nombre con que lo vio el kernel, por si ya no
+    /// está en /proc.
+    pub fn get(
+        &mut self,
+        proc_root: &Path,
+        tgid: u32,
+        respaldo: impl FnOnce() -> Option<String>,
+    ) -> String {
         self.map
             .entry(tgid)
-            .or_insert_with(|| resolve_app(proc_root, tgid))
+            .or_insert_with(|| {
+                resolve_app(proc_root, tgid)
+                    .or_else(|| {
+                        respaldo()
+                            .map(|n| sanitize_label(&n))
+                            .filter(|n| !n.is_empty())
+                    })
+                    .unwrap_or_else(|| DESCONOCIDO.to_string())
+            })
             .clone()
     }
 
@@ -135,7 +162,7 @@ mod tests {
         let largo = "a".repeat(300);
         let cg = format!("0::/user.slice/app.slice/app-{largo}.scope");
         let d = fake_proc(30, Some(&cg), None);
-        let got = resolve_app(d.path(), 30);
+        let got = resolve_app(d.path(), 30).unwrap();
         assert!(
             got.chars().count() <= MAX_APP_LABEL,
             "etiqueta sin recortar: {} chars",
@@ -147,7 +174,7 @@ mod tests {
     fn resolve_app_sanea_comm_con_control_chars() {
         // comm con un newline incrustado (un proceso puede fijar su comm).
         let d = fake_proc(31, None, Some("evil\x1bhack"));
-        let got = resolve_app(d.path(), 31);
+        let got = resolve_app(d.path(), 31).unwrap();
         assert!(
             !got.chars().any(|c| c.is_control()),
             "quedó un control char: {got:?}"
@@ -255,11 +282,30 @@ mod tests {
             Some("0::/user.slice/app.slice/app-firefox-1.scope"),
             Some("firefox-bin"),
         );
-        assert_eq!(resolve_app(d.path(), 10), "firefox");
+        assert_eq!(resolve_app(d.path(), 10).as_deref(), Some("firefox"));
         let d = fake_proc(11, Some("0::/user.slice/session-2.scope"), Some("curl"));
-        assert_eq!(resolve_app(d.path(), 11), "curl");
+        assert_eq!(resolve_app(d.path(), 11).as_deref(), Some("curl"));
         let d = fake_proc(12, None, None); // proceso ya muerto
-        assert_eq!(resolve_app(d.path(), 12), "(desconocido)");
+        assert_eq!(resolve_app(d.path(), 12), None);
+    }
+
+    #[test]
+    fn un_proceso_que_ya_termino_sale_con_el_nombre_que_vio_el_kernel() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cache = AppCache::default();
+        assert_eq!(cache.get(d.path(), 7, || Some("curl\x1b".into())), "curl"); // saneado
+        assert_eq!(cache.get(d.path(), 7, || None), "curl"); // y recordado
+        assert_eq!(cache.get(d.path(), 8, || None), DESCONOCIDO);
+        // Si está en /proc, manda /proc: `comm` puede ser el nombre de un hilo.
+        let d = fake_proc(9, Some("0::/x/app-kate-5.scope"), Some("kate"));
+        assert_eq!(cache.get(d.path(), 9, || Some("hilo".into())), "kate");
+    }
+
+    #[test]
+    fn los_hilos_del_kernel_van_juntos() {
+        // Un disco de red (NFS, SMB) lo mueven hilos `kworker/u16:3-rpciod` cambiantes.
+        let d = fake_proc(20, Some("0::/"), Some("kworker/u16:3-rpciod"));
+        assert_eq!(resolve_app(d.path(), 20).as_deref(), Some("(kernel)"));
     }
 
     #[test]
@@ -286,12 +332,12 @@ mod tests {
     fn cache_resuelve_una_vez_y_olvida_pids_ausentes() {
         let d = fake_proc(20, Some("0::/x/app-kate-5.scope"), None);
         let mut cache = AppCache::default();
-        assert_eq!(cache.get(d.path(), 20), "kate");
+        assert_eq!(cache.get(d.path(), 20, || None), "kate");
         // aunque el proceso desaparezca, la caché responde
         std::fs::remove_dir_all(d.path().join("20")).unwrap();
-        assert_eq!(cache.get(d.path(), 20), "kate");
+        assert_eq!(cache.get(d.path(), 20, || None), "kate");
         // retain solo conserva los tgids vivos del último drenado
         cache.retain(&[99]);
-        assert_eq!(cache.get(d.path(), 20), "(desconocido)"); // ya sin /proc ni caché
+        assert_eq!(cache.get(d.path(), 20, || None), "(desconocido)"); // ya sin /proc ni caché
     }
 }

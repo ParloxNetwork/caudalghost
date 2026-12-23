@@ -1,68 +1,183 @@
+use crate::btf::Btf;
 use crate::resolve::HostResolver;
-use aya::maps::{MapData, PerCpuHashMap};
-use aya::programs::KProbe;
+use anyhow::Context as _;
+use aya::maps::{Array, HashMap as MapaBpf, MapData, MapError};
+use aya::programs::{FEntry, FExit};
 use caudalghost_core::types::{AppDelta, AppRemoteDelta};
 use caudalghost_ebpf_common::{FlowKey, TrafficVal};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-const PROBES: [&str; 4] = [
-    "tcp_sendmsg",
-    "tcp_cleanup_rbuf",
-    "udp_sendmsg",
-    "skb_consume_udp",
+/// Programas del sensor: (nombre en el objeto BPF, función del kernel, ¿a la vuelta?,
+/// ¿imprescindible?). Sin IPv6 o sin `splice` se mide el resto, y se avisa.
+const PROGRAMAS: [(&str, &str, bool, bool); 6] = [
+    ("envio_ipv4", "inet_sendmsg", true, true),
+    ("lectura_ipv4", "inet_recvmsg", true, true),
+    ("lectura_udp", "skb_consume_udp", false, true),
+    ("envio_ipv6", "inet6_sendmsg", true, false),
+    ("lectura_ipv6", "inet6_recvmsg", true, false),
+    ("lectura_splice", "tcp_splice_read", true, false),
 ];
 
-/// Motor eBPF: mantiene vivos los programas y drena el mapa de tráfico.
+/// Posiciones que el sensor necesita del kernel: (global del objeto BPF, estructura, campo).
+const POSICIONES: [(&str, &str, &str); 9] = [
+    ("SOCKET_SK", "socket", "sk"),
+    ("SK_PROTOCOLO", "sock", "sk_protocol"),
+    ("SK_FAMILIA", "sock_common", "skc_family"),
+    ("SK_DADDR", "sock_common", "skc_daddr"),
+    ("SK_V6_DADDR", "sock_common", "skc_v6_daddr"),
+    ("MSG_NOMBRE", "msghdr", "msg_name"),
+    ("SKB_LARGO", "sk_buff", "len"),
+    ("SKB_CABEZA", "sk_buff", "head"),
+    ("SKB_RED", "sk_buff", "network_header"),
+];
+
+type Mapa = MapaBpf<MapData, FlowKey, TrafficVal>;
+
+/// Motor eBPF: mantiene vivos los programas y recoge lo que cuentan.
 pub struct EbpfEngine {
-    // se conserva para que los programas sigan attacheados
+    // se conserva para que los programas sigan enganchados
     _ebpf: aya::Ebpf,
-    traffic: PerCpuHashMap<MapData, FlowKey, TrafficVal>,
+    /// Los dos mapas que se turnan (ver el objeto BPF).
+    mapas: [Mapa; 2],
+    activo: Array<MapData, u32>,
+    /// Cuál se está escribiendo.
+    turno: usize,
+    perdidos: Array<MapData, u64>,
+    perdidos_vistos: u64,
+    nombres: MapaBpf<MapData, u32, [u8; 16]>,
+    /// Lo ya contado de claves que no se pudieron borrar: se resta la próxima vez.
+    residuos: [HashMap<FlowKey, TrafficVal>; 2],
 }
 
 impl EbpfEngine {
-    /// Carga el objeto BPF embebido y attachea las 4 kprobes.
-    /// Falla sin privilegios (CAP_BPF+CAP_PERFMON) — el llamador degrada honesto.
+    /// Carga el objeto BPF embebido y engancha sus programas. Falla sin privilegios
+    /// (CAP_BPF+CAP_PERFMON) o sin BTF — el llamador degrada honesto.
     pub fn load() -> anyhow::Result<Self> {
-        let mut ebpf = aya::Ebpf::load(aya::include_bytes_aligned!(concat!(
+        let btf = std::fs::read("/sys/kernel/btf/vmlinux").context("no pude leer el BTF")?;
+        let btf = Btf::leer(&btf)?;
+        let posiciones = POSICIONES
+            .iter()
+            .map(|(global, estructura, campo)| Ok((*global, btf.posicion(estructura, campo)?)))
+            .collect::<anyhow::Result<Vec<(&str, u32)>>>()?;
+        let mut cargador = aya::EbpfLoader::new();
+        for (global, pos) in &posiciones {
+            cargador.set_global(global, pos, true);
+        }
+        let mut ebpf = cargador.load(aya::include_bytes_aligned!(concat!(
             env!("OUT_DIR"),
             "/bpf"
         )))?;
-        for name in PROBES {
-            let prog: &mut KProbe = ebpf
-                .program_mut(name)
-                .ok_or_else(|| anyhow::anyhow!("programa {name} no encontrado en el objeto"))?
-                .try_into()?;
-            prog.load()?;
-            prog.attach(name, 0)?;
+        let btf = aya::Btf::from_sys_fs()?;
+        for (nombre, funcion, a_la_vuelta, imprescindible) in PROGRAMAS {
+            let r = enganchar(&mut ebpf, &btf, nombre, funcion, a_la_vuelta)
+                .with_context(|| format!("no pude enganchar {funcion}"));
+            match r {
+                Err(e) if imprescindible => return Err(e),
+                Err(e) => eprintln!("caudalghostd: aviso — {e:#}; ese tráfico no se atribuirá"),
+                Ok(()) => {}
+            }
         }
-        let traffic = PerCpuHashMap::try_from(
-            ebpf.take_map("TRAFFIC")
-                .ok_or_else(|| anyhow::anyhow!("mapa TRAFFIC no encontrado"))?,
-        )?;
+        let mut tomar = |nombre: &str| {
+            ebpf.take_map(nombre)
+                .with_context(|| format!("mapa {nombre} no encontrado"))
+        };
+        let mapas = [
+            MapaBpf::try_from(tomar("TRAFICO_A")?)?,
+            MapaBpf::try_from(tomar("TRAFICO_B")?)?,
+        ];
+        let activo = Array::try_from(tomar("ACTIVO")?)?;
+        let perdidos = Array::try_from(tomar("PERDIDOS")?)?;
+        let nombres = MapaBpf::try_from(tomar("NOMBRES")?)?;
         Ok(Self {
             _ebpf: ebpf,
-            traffic,
+            mapas,
+            activo,
+            turno: 0,
+            perdidos,
+            perdidos_vistos: 0,
+            nombres,
+            residuos: Default::default(),
         })
     }
 
-    /// Lee y vacía el mapa: suma los valores per-CPU de cada clave y la borra.
-    /// (Los bytes que lleguen entre lectura y borrado se pierden: ínfimo, aceptado.)
+    /// Manda los próximos bytes al otro mapa. Hay que llamarla antes de `drain`, con al
+    /// menos un tick de por medio: así, cuando se lee, ya nadie escribe en él.
+    pub fn cambiar_turno(&mut self) -> anyhow::Result<()> {
+        let nuevo = 1 - self.turno;
+        self.activo.set(0, nuevo as u32, 0)?;
+        self.turno = nuevo;
+        Ok(())
+    }
+
+    /// Lee y vacía el mapa que NO está en uso.
     pub fn drain(&mut self) -> anyhow::Result<Vec<(FlowKey, TrafficVal)>> {
-        let keys: Vec<FlowKey> = self.traffic.keys().collect::<Result<_, _>>()?;
-        let mut out = Vec::with_capacity(keys.len());
-        for k in keys {
-            if let Ok(percpu) = self.traffic.get(&k, 0) {
-                let mut total = TrafficVal::default();
-                for v in percpu.iter() {
-                    total.rx += v.rx;
-                    total.tx += v.tx;
+        let quieto = 1 - self.turno;
+        let mapa = &mut self.mapas[quieto];
+        let claves: Vec<FlowKey> = mapa.keys().collect::<Result<_, _>>()?;
+        let mut residuo = std::mem::take(&mut self.residuos[quieto]);
+        let mut salida = Vec::with_capacity(claves.len());
+        for k in claves {
+            let total = match mapa.get(&k, 0) {
+                Ok(v) => v,
+                Err(MapError::KeyNotFound) => continue,
+                Err(e) => {
+                    eprintln!("caudalghostd: no pude leer un flujo del sensor: {e}");
+                    continue; // sigue en el mapa: se leerá en su próximo turno
                 }
-                out.push((k, total));
+            };
+            let ya = residuo.remove(&k).unwrap_or_default();
+            salida.push((k, restar(total, ya)));
+            if mapa.remove(&k).is_err() {
+                self.residuos[quieto].insert(k, total);
             }
-            let _ = self.traffic.remove(&k);
         }
-        Ok(out)
+        Ok(salida)
+    }
+
+    /// Bytes que no cupieron en el mapa desde la última vez.
+    pub fn perdidos(&mut self) -> u64 {
+        let total = self.perdidos.get(&0, 0).unwrap_or(self.perdidos_vistos);
+        let nuevos = total.saturating_sub(self.perdidos_vistos);
+        self.perdidos_vistos = total;
+        nuevos
+    }
+
+    /// Nombre con el que el kernel vio a un proceso, aunque ya haya terminado.
+    pub fn nombre(&self, tgid: u32) -> Option<String> {
+        let b = self.nombres.get(&tgid, 0).ok()?;
+        let fin = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+        Some(String::from_utf8_lossy(&b[..fin]).into_owned()).filter(|s| !s.is_empty())
+    }
+}
+
+fn enganchar(
+    ebpf: &mut aya::Ebpf,
+    btf: &aya::Btf,
+    nombre: &str,
+    funcion: &str,
+    a_la_vuelta: bool,
+) -> anyhow::Result<()> {
+    let prog = ebpf
+        .program_mut(nombre)
+        .with_context(|| format!("programa {nombre} no encontrado en el objeto"))?;
+    if a_la_vuelta {
+        let p: &mut FExit = prog.try_into()?;
+        p.load(funcion, btf)?;
+        p.attach()?;
+    } else {
+        let p: &mut FEntry = prog.try_into()?;
+        p.load(funcion, btf)?;
+        p.attach()?;
+    }
+    Ok(())
+}
+
+/// `total` menos lo que ya se contó.
+fn restar(total: TrafficVal, ya: TrafficVal) -> TrafficVal {
+    TrafficVal {
+        rx: total.rx.saturating_sub(ya.rx),
+        tx: total.tx.saturating_sub(ya.tx),
     }
 }
 
@@ -98,7 +213,8 @@ pub fn flow_ip(k: &FlowKey) -> Option<IpAddr> {
             if ip.is_unspecified() {
                 None
             } else {
-                Some(IpAddr::V6(ip))
+                // `::ffff:1.2.3.4` es 1.2.3.4: un socket IPv6 que habla con una IPv4.
+                Some(ip.to_canonical())
             }
         }
         _ => None,

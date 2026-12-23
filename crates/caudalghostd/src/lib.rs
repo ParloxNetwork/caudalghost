@@ -6,6 +6,7 @@
 pub mod access;
 pub mod api;
 pub mod appmap;
+pub mod btf;
 pub mod collector;
 pub mod daemon;
 pub mod ebpf;
@@ -182,23 +183,28 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
             Err(e) => eprintln!("caudalghostd: error leyendo sysfs: {e}"),
         }
         tick_n += 1;
-        // drenado eBPF cada 2 ticks (= 2·interval_secs segundos)
-        if tick_n.is_multiple_of(2) {
+        // Sensor: en un tick se cambia de mapa y en el siguiente, cuando ya nadie escribe
+        // en el anterior, se lee y se vacía.
+        if !tick_n.is_multiple_of(2) {
+            if let Some(Err(e)) = engine.as_mut().map(|eng| eng.cambiar_turno()) {
+                eprintln!("caudalghostd: el sensor no pudo cambiar de mapa: {e}");
+            }
+        } else {
             if let Some(eng) = engine.as_mut() {
                 match eng.drain() {
                     Ok(drained) => {
                         let live: Vec<u32> = drained.iter().map(|(k, _)| k.tgid).collect();
-                        let apps = ebpf::aggregate_by_app(&drained, &mut |tgid| {
-                            cache.get(std::path::Path::new("/proc"), tgid)
-                        });
-                        let flows = ebpf::aggregate_by_app_remote(
-                            &drained,
-                            &mut |tgid| cache.get(std::path::Path::new("/proc"), tgid),
-                            &mut |k| match resolver.as_ref() {
+                        let mut app = |tgid| {
+                            let proc = std::path::Path::new("/proc");
+                            cache.get(proc, tgid, || eng.nombre(tgid))
+                        };
+                        let apps = ebpf::aggregate_by_app(&drained, &mut app);
+                        let flows = ebpf::aggregate_by_app_remote(&drained, &mut app, &mut |k| {
+                            match resolver.as_ref() {
                                 Some(r) => ebpf::host_label_with(k, r),
                                 None => ebpf::flow_host_label(k),
-                            },
-                        );
+                            }
+                        });
                         cache.retain(&live);
                         d.ingest_apps(apps);
                         d.ingest_flows(flows);
