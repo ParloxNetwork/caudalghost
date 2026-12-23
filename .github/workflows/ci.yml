@@ -1,15 +1,14 @@
 name: CI
 
-# CI del workspace de Rust. Dos jobs separados a propósito:
-#   - `test`: los crates que compilan para el host sin dependencias eBPF
-#     (rápido, fiable, siempre debe pasar en verde).
-#   - `daemon-ebpf`: build/test de `caudalghostd`, que dispara build.rs
-#     (aya-build) y compila el crate `caudalghost-ebpf` para el target BPF.
-#     Necesita toolchain nightly + rust-src + bpf-linker; puede ser más
-#     lento y más frágil (ver nota en ese job).
+# Tres jobs:
+#   - `test`: formato, lint y pruebas de todo el workspace de Rust, daemon incluido, sin
+#     el toolchain eBPF. Rápido y siempre debe pasar.
+#   - `gui`: pruebas y tipos del frontend, y compilación y pruebas del backend de Tauri,
+#     que tiene su propio Cargo.lock y vive fuera del workspace.
+#   - `daemon-ebpf`: además compila la pieza eBPF de verdad (nightly + bpf-linker).
+#     Informativo: ver la nota en el job.
 #
-# La GUI (crates/caudalghost-gui/src-tauri) tiene su propio Cargo.lock y
-# vive fuera de este workspace: no se construye aquí.
+# Las actions van fijadas por SHA: una etiqueta se puede mover, un commit no.
 
 on:
   push:
@@ -17,65 +16,131 @@ on:
   pull_request:
     branches: [main]
 
+# El token de estos jobs solo puede leer el repo.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   test:
-    name: fmt + clippy + test (sin eBPF)
+    name: fmt + clippy + test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Las pruebas del daemon no necesitan el objeto eBPF real (ver su build.rs).
+      CAUDALGHOST_SIN_EBPF: "1"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: La versión coincide en todos los sitios
+        run: ./scripts/check-version.sh
+
+      - name: Scripts del paquete (.deb)
+        run: |
+          ./scripts/test-postinst.sh
+          ./scripts/test-postrm.sh
+
+      # libacl1-dev: el daemon enlaza contra -lacl (ACLs POSIX del socket).
+      - name: Instalar libacl
+        run: sudo apt-get update && sudo apt-get install -y libacl1-dev
 
       - name: Instalar Rust stable (rustfmt + clippy)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Cache de cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: cargo fmt --check
         run: cargo fmt --all --check
 
-      - name: cargo clippy (crates sin eBPF)
-        run: cargo clippy -p caudalghost-core -p caudalghost --all-targets -- -D warnings
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: cargo test (crates sin eBPF)
-        run: cargo test -p caudalghost-core -p caudalghost
+      - name: cargo test
+        run: cargo test --locked
+
+  gui:
+    name: GUI (frontend + backend de Tauri)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crates/caudalghost-gui
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Instalar Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: crates/caudalghost-gui/package-lock.json
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Pruebas del frontend
+        run: npm test
+
+      - name: Tipos (svelte-check)
+        run: npm run check
+
+      # El backend incrusta el frontend compilado: tiene que existir antes.
+      - name: Compilar el frontend
+        run: npm run build
+
+      - name: Instalar WebKitGTK
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+
+      - name: Instalar Rust stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+
+      - name: Cache de cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: crates/caudalghost-gui/src-tauri
+
+      - name: Pruebas del backend
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   daemon-ebpf:
     name: caudalghostd (build+test con toolchain eBPF)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # INFORMATIVO (no bloquea): compila el crate BPF vía build.rs (aya-build),
     # que usa `rustup run nightly` (Toolchain::default()) + `-Z build-std` y el
     # linker `bpf-linker` (binario oficial precompilado, ver su paso). aya-build EXIGE el
     # canal `nightly` a secas (no un nightly con nombre de fecha), así que aquí
     # se instala `nightly`, no una fecha pineada. Como aya-build sigue el nightly
     # rolling, un nightly futuro podría romper el build BPF en un día dado, al
-    # margen de nuestro código; por eso se mantiene `continue-on-error`. El
-    # daemon+eBPF compila en local y es exactamente lo que se empaqueta en la .deb.
+    # margen de nuestro código; por eso se mantiene `continue-on-error`. Las pruebas
+    # del daemon sí bloquean: corren en el job `test`, que no necesita nightly.
     continue-on-error: true
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # libacl1-dev: el daemon enlaza contra -lacl (vía posix-acl/acl-sys, para
-      # las ACLs POSIX del socket). El runner limpio no la trae y el enlace final
-      # falla con "unable to find library -lacl". (El job rápido `test` no la
-      # necesita: no compila caudalghostd.)
       # zstd: para desempaquetar el binario oficial de bpf-linker (.tar.zst).
       - name: Instalar libacl (para enlazar el daemon) y zstd
         run: sudo apt-get update && sudo apt-get install -y libacl1-dev zstd
 
       - name: Instalar Rust nightly + rust-src
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: nightly
           components: rust-src
 
       - name: Cache de cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: daemon-ebpf
 
@@ -104,7 +169,7 @@ jobs:
           "$HOME/.local/bin/bpf-linker" --version
 
       - name: cargo build -p caudalghostd
-        run: cargo build -p caudalghostd
+        run: cargo build --locked -p caudalghostd
 
       - name: cargo test -p caudalghostd
-        run: cargo test -p caudalghostd
+        run: cargo test --locked -p caudalghostd

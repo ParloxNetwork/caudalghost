@@ -1,4 +1,5 @@
-use caudalghost_core::proto::{AppRow, Bucket, RemoteRow, SeriePoint, TotalRow};
+use caudalghost_core::iface::{Clase, Clases};
+use caudalghost_core::proto::{AppRow, Bucket, RemoteRow, SeriePoint};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, CellAlignment, Table};
 use jiff::{tz::TimeZone, Timestamp};
 use owo_colors::{OwoColorize, Stream::Stdout};
@@ -96,11 +97,50 @@ pub enum Formato {
 pub trait Tabulable {
     fn cabecera() -> Vec<&'static str>;
     fn campos(&self, u: UnitMode) -> Vec<String>;
+    /// Celdas para la tabla humana, si difieren de los campos de máquina.
+    fn celdas(&self, u: UnitMode) -> Vec<String> {
+        self.campos(u)
+    }
+    /// Rótulo de la fila de suma.
+    fn etiqueta_suma() -> &'static str {
+        "Σ total"
+    }
 }
 
-impl Tabulable for TotalRow {
+/// Una interfaz con su clase, para `total` y `now`. La fila de suma solo cuenta las que
+/// `cuenta`: lo de una VPN o un puente ya pasó por la física, y sumarlo lo duplicaría.
+#[derive(Debug, Clone, Serialize)]
+pub struct IfaceRow {
+    pub iface: String,
+    pub rx: u64,
+    pub tx: u64,
+    pub clase: Clase,
+    #[serde(skip)]
+    cuenta: bool,
+}
+
+impl IfaceRow {
+    /// Filas listas para mostrar: primero las físicas, luego el resto.
+    pub fn desde(filas: Vec<(String, u64, u64)>, clases: &Clases) -> Vec<IfaceRow> {
+        let suman = clases.cuentan(filas.iter().map(|(iface, _, _)| iface.as_str()));
+        let mut v: Vec<IfaceRow> = filas
+            .into_iter()
+            .map(|(iface, rx, tx)| IfaceRow {
+                clase: clases.de(&iface),
+                cuenta: suman.contains(&iface),
+                iface,
+                rx,
+                tx,
+            })
+            .collect();
+        v.sort_by_key(|f| f.clase);
+        v
+    }
+}
+
+impl Tabulable for IfaceRow {
     fn cabecera() -> Vec<&'static str> {
-        vec!["interfaz", "rx", "tx", "total"]
+        vec!["interfaz", "rx", "tx", "total", "clase"]
     }
     fn campos(&self, u: UnitMode) -> Vec<String> {
         vec![
@@ -108,7 +148,18 @@ impl Tabulable for TotalRow {
             format_units(self.rx, u),
             format_units(self.tx, u),
             format_units(self.rx + self.tx, u),
+            self.clase.clave().to_string(),
         ]
+    }
+    fn celdas(&self, u: UnitMode) -> Vec<String> {
+        let mut c = self.campos(u);
+        if self.clase == Clase::Fisica {
+            c[4] = "física".to_string();
+        }
+        c
+    }
+    fn etiqueta_suma() -> &'static str {
+        "Σ red"
     }
 }
 
@@ -201,9 +252,9 @@ impl ConRxTx for SerieRow {
 /// en el render de tabla (comportamiento heredado de `tabla_total/top/hosts`).
 /// Suma SIEMPRE el total real de todas las filas recibidas, aunque la tabla
 /// solo muestre las primeras `limit` (ver `emitir`).
-fn fila_suma(rx: u64, tx: u64, u: UnitMode) -> Vec<String> {
+fn fila_suma(etiqueta: &str, rx: u64, tx: u64, u: UnitMode) -> Vec<String> {
     vec![
-        "Σ total".to_string(),
+        etiqueta.to_string(),
         format_units(rx, u),
         format_units(tx, u),
         format_units(rx + tx, u),
@@ -214,11 +265,18 @@ fn fila_suma(rx: u64, tx: u64, u: UnitMode) -> Vec<String> {
 /// de suma en la tabla sin reparsear los campos ya formateados.
 pub(crate) trait ConRxTx {
     fn rx_tx(&self) -> (u64, u64);
+    /// ¿Entra en la fila de suma?
+    fn cuenta(&self) -> bool {
+        true
+    }
 }
 
-impl ConRxTx for TotalRow {
+impl ConRxTx for IfaceRow {
     fn rx_tx(&self) -> (u64, u64) {
         (self.rx, self.tx)
+    }
+    fn cuenta(&self) -> bool {
+        self.cuenta
     }
 }
 impl ConRxTx for AppRow {
@@ -238,7 +296,7 @@ pub trait Proyectable {
     fn valor_crudo(&self, col: &str) -> Option<serde_json::Value>;
 }
 
-impl Proyectable for TotalRow {
+impl Proyectable for IfaceRow {
     fn valor_crudo(&self, col: &str) -> Option<serde_json::Value> {
         match col {
             // El nombre de columna debe coincidir con `Tabulable::cabecera()` ("interfaz"),
@@ -248,6 +306,7 @@ impl Proyectable for TotalRow {
             "rx" => Some(serde_json::json!(self.rx)),
             "tx" => Some(serde_json::json!(self.tx)),
             "total" => Some(serde_json::json!(self.rx + self.tx)),
+            "clase" => Some(serde_json::json!(self.clase)),
             _ => None,
         }
     }
@@ -342,28 +401,28 @@ pub fn emitir<T: Tabulable + ConRxTx + Serialize + Proyectable>(
             let (mut srx, mut stx) = (0u64, 0u64);
             let mostrar = limit.unwrap_or(filas.len());
             for (i, fila) in filas.iter().enumerate() {
-                let (rx, tx) = fila.rx_tx();
-                srx += rx;
-                stx += tx;
+                if fila.cuenta() {
+                    let (rx, tx) = fila.rx_tx();
+                    srx += rx;
+                    stx += tx;
+                }
                 if i >= mostrar {
                     continue;
                 }
-                let campos = fila.campos(units);
-                let n = campos.len();
-                t.add_row(campos.into_iter().enumerate().map(|(i, c)| {
+                t.add_row(fila.celdas(units).into_iter().enumerate().map(|(i, c)| {
                     let mut cell = Cell::new(c);
-                    if i > 0 && i < n {
+                    if (1..=3).contains(&i) {
                         cell = cell.set_alignment(CellAlignment::Right);
                     }
                     cell
                 }));
             }
             if !filas.is_empty() {
-                let suma = fila_suma(srx, stx, units);
-                let n = suma.len();
+                let mut suma = fila_suma(T::etiqueta_suma(), srx, stx, units);
+                suma.resize(T::cabecera().len(), String::new());
                 t.add_row(suma.into_iter().enumerate().map(|(i, c)| {
                     let mut cell = Cell::new(c);
-                    if i > 0 && i < n {
+                    if (1..=3).contains(&i) {
                         cell = cell.set_alignment(CellAlignment::Right);
                     }
                     cell
@@ -594,12 +653,7 @@ mod tests {
 
     #[test]
     fn tabla_respeta_unidades() {
-        use caudalghost_core::proto::TotalRow;
-        let filas = vec![TotalRow {
-            iface: "eth0".into(),
-            rx: 1_500_000,
-            tx: 0,
-        }];
+        let filas = IfaceRow::desde(vec![("eth0".into(), 1_500_000, 0)], &Clases::default());
         let bin = super::emitir(
             &filas,
             Formato::Table,
@@ -948,18 +1002,13 @@ mod tests {
         assert!(v.get("rx").is_none()); // rx no pedido
     }
 
-    /// Regresión: `TotalRow` se proyecta por su nombre de cabecera real
+    /// Regresión: `IfaceRow` se proyecta por su nombre de cabecera real
     /// ("interfaz"), no "iface". Cubre la ruta json/ndjson de `now`/`total`,
     /// que antes dropeaba la interfaz en silencio con `--fields interfaz`.
     #[test]
-    fn emitir_fields_totalrow_usa_nombre_de_cabecera() {
-        use caudalghost_core::proto::TotalRow;
-        assert!(TotalRow::cabecera().contains(&"interfaz"));
-        let filas = vec![TotalRow {
-            iface: "eth0".into(),
-            rx: 100,
-            tx: 20,
-        }];
+    fn emitir_fields_ifacerow_usa_nombre_de_cabecera() {
+        assert!(IfaceRow::cabecera().contains(&"interfaz"));
+        let filas = IfaceRow::desde(vec![("eth0".into(), 100, 20)], &Clases::default());
         let cols = vec!["interfaz".to_string(), "total".to_string()];
         let nd = super::emitir(
             &filas,

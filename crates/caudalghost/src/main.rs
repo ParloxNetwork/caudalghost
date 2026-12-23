@@ -2,6 +2,7 @@ mod client;
 mod live;
 mod render;
 
+use caudalghost_core::iface::{Clase, Clases};
 use caudalghost_core::proto::{Bucket, Request, Response};
 use caudalghost_core::range;
 use clap::{CommandFactory, Parser, Subcommand};
@@ -253,7 +254,7 @@ enum Cmd {
     Now {
         #[arg(long, default_value_t = 60)]
         seconds: u32,
-        /// Incluir loopback
+        /// Listar también el loopback (tráfico interno; nunca suma)
         #[arg(long)]
         all: bool,
         #[command(flatten)]
@@ -265,7 +266,7 @@ enum Cmd {
         /// Rango histórico. Tokens válidos (ver más abajo).
         #[arg(value_name = "RANGO", long_help = ayuda_rango())]
         rango: String,
-        /// Incluir loopback
+        /// Listar también el loopback (tráfico interno; nunca suma)
         #[arg(long)]
         all: bool,
         #[command(flatten)]
@@ -328,7 +329,7 @@ enum Cmd {
         /// Ventana de historia del gráfico en segundos
         #[arg(long, default_value_t = 600)]
         window: u32,
-        /// Incluir loopback (lo)
+        /// Listar también el loopback (tráfico interno; nunca suma)
         #[arg(long)]
         all: bool,
         /// Auto-prueba headless: renderiza un frame y sale (sin TTY)
@@ -370,7 +371,6 @@ fn intervalo_efectivo(interval: u64) -> u64 {
 /// sin borrar lo que el usuario tenía en la terminal; los refrescos siguientes
 /// sí limpian antes de repintar.
 fn ejecutar_en_bucle(cli: &Cli) -> Result<(), SalidaError> {
-    use std::io::Write;
     let salida = cli
         .salida()
         .expect("--watch solo en subcomandos con OpcionesSalida");
@@ -379,8 +379,7 @@ fn ejecutar_en_bucle(cli: &Cli) -> Result<(), SalidaError> {
     run(cli)?;
     loop {
         std::thread::sleep(std::time::Duration::from_secs(secs));
-        print!("{LIMPIAR_PANTALLA}");
-        let _ = std::io::stdout().flush();
+        escribir(LIMPIAR_PANTALLA);
         run(cli)?;
     }
 }
@@ -550,9 +549,22 @@ fn no_header_para(salida: &OpcionesSalida) -> Result<bool, SalidaError> {
 /// suelto (1 byte) en vez de una salida de 0 bytes. Con `s` no vacío el
 /// comportamiento es idéntico al `print!`/`println!` de siempre.
 fn imprimir(s: &str) {
-    print!("{s}");
     if !s.is_empty() {
-        println!();
+        escribir(&format!("{s}\n"));
+    }
+}
+
+/// Escribe en stdout. Si quien leía cerró la tubería (`… | head`), termina con éxito y en
+/// silencio: ya tiene lo que quería. (`println!` hace panic en ese caso.)
+fn escribir(s: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(s.as_bytes()).and_then(|()| out.flush()) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("error: no pude escribir la salida: {e}");
+        std::process::exit(1);
     }
 }
 
@@ -583,14 +595,16 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
             rechaza_si_error(&resp)?;
             if let Response::Pong { version, ebpf } = &resp {
                 if cli.formato() == Formato::Json {
-                    println!("{}", ping_json(version, *ebpf));
+                    imprimir(&ping_json(version, *ebpf));
                 } else {
                     let estado = if *ebpf {
                         "activo"
                     } else {
                         "inactivo (solo interfaces)"
                     };
-                    println!("caudalghostd v{version} responde ✓ · eBPF: {estado}");
+                    imprimir(&format!(
+                        "caudalghostd v{version} responde ✓ · eBPF: {estado}"
+                    ));
                 }
             }
             Ok(())
@@ -600,19 +614,19 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
             all,
             salida,
         } => {
-            let fields = fields_para::<caudalghost_core::proto::TotalRow>(salida)?;
+            let fields = fields_para::<render::IfaceRow>(salida)?;
             if cli.formato() == Formato::Table && (salida.sort.is_some() || salida.reverse) {
                 return Err(SalidaError::Otro(
                     "--sort/--reverse no aplican a now -o table".into(),
                 ));
             }
-            let (campo, rev) = orden_para::<caudalghost_core::proto::TotalRow>(salida)?;
+            let (campo, rev) = orden_para::<render::IfaceRow>(salida)?;
             let no_header = no_header_para(salida)?;
             let resp = llamar(&socket, &Request::Snapshot { seconds: *seconds })?;
             rechaza_si_error(&resp)?;
-            if let Response::Snapshot { samples } = &resp {
+            if let Response::Snapshot { samples, clases } = &resp {
                 if cli.formato() == Formato::Table {
-                    let secs = samples.len().max(1) as u64;
+                    let secs = caudalghost_core::types::segundos(samples);
                     let filas: Vec<_> = agrega_series(samples)
                         .into_iter()
                         .filter(|(i, _, _, _)| *all || i != "lo")
@@ -620,14 +634,14 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
                     if !cli.quiet() {
                         let titulo_txt = format!("⏱ últimos {secs} s");
                         if cli.color() {
-                            println!("{}", render::titulo(&titulo_txt));
+                            imprimir(&render::titulo(&titulo_txt));
                         } else {
-                            println!("{titulo_txt}");
+                            imprimir(&titulo_txt);
                         }
                     }
-                    println!("{}", render::tabla_now(&filas, secs, cli.units()));
+                    imprimir(&render::tabla_now(&filas, secs, cli.units()).to_string());
                 } else {
-                    let mut filas_maquina = filas_now_maquina(samples, *all);
+                    let mut filas_maquina = filas_now_maquina(samples, clases, *all);
                     ordenar_filas(&mut filas_maquina, campo.as_deref(), rev);
                     imprimir(&render::emitir(
                         &filas_maquina,
@@ -645,8 +659,8 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
             Ok(())
         }
         Cmd::Total { rango, all, salida } => {
-            let fields = fields_para::<caudalghost_core::proto::TotalRow>(salida)?;
-            let (campo, rev) = orden_para::<caudalghost_core::proto::TotalRow>(salida)?;
+            let fields = fields_para::<render::IfaceRow>(salida)?;
+            let (campo, rev) = orden_para::<render::IfaceRow>(salida)?;
             let no_header = no_header_para(salida)?;
             let w = resolver_rango(rango)?;
             let resp = llamar(
@@ -657,12 +671,10 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
                 },
             )?;
             rechaza_si_error(&resp)?;
-            if let Response::Total { rows } = &resp {
-                let mut filtradas: Vec<_> = rows
-                    .iter()
-                    .filter(|r| *all || r.iface != "lo")
-                    .cloned()
-                    .collect();
+            if let Response::Total { rows, clases } = &resp {
+                let filas = rows.iter().map(|r| (r.iface.clone(), r.rx, r.tx)).collect();
+                let mut filtradas = render::IfaceRow::desde(filas, clases);
+                filtradas.retain(|f| *all || f.clase != Clase::Loopback);
                 ordenar_filas(&mut filtradas, campo.as_deref(), rev);
                 imprimir(&render::emitir(
                     &filtradas,
@@ -721,7 +733,7 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
                     let seconds = secs.unwrap_or(60);
                     let resp = llamar(&socket, &Request::Snapshot { seconds })?;
                     rechaza_si_error(&resp)?;
-                    if let Response::Snapshot { samples } = &resp {
+                    if let Response::Snapshot { samples, .. } = &resp {
                         let filas = agrega_apps(samples);
                         let mut rows: Vec<caudalghost_core::proto::AppRow> = filas
                             .into_iter()
@@ -775,10 +787,15 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
                 let mut ordenados = rows.clone();
                 ordenados.sort_by_key(|r| std::cmp::Reverse(r.rx + r.tx));
                 ordenar_filas(&mut ordenados, campo.as_deref(), rev);
-                let etiqueta = match app {
+                let mut etiqueta = match app {
                     Some(a) => format!("🌐 hosts · {a} · rango: {rango}"),
                     None => format!("🌐 hosts · rango: {rango}"),
                 };
+                // Más atrás solo queda el total de cada día UTC: se dice, no se disimula.
+                let detalle = caudalghost_core::retention::REMOTE_HOUR_RETENTION_SECS;
+                if w.start < jiff::Timestamp::now().as_second() - detalle {
+                    etiqueta += " · aproximado: hace más de 90 días solo queda el día UTC";
+                }
                 imprimir(&render::emitir(
                     &ordenados,
                     cli.formato(),
@@ -805,18 +822,13 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
             }
             let fields = fields_para::<render::SerieRow>(salida)?;
             let no_header = no_header_para(salida)?;
-            let w = resolver_rango(rango)?;
+            let ahora = jiff::ZonedDateTime::now();
+            let w = range::resolve(rango, &ahora).map_err(SalidaError::RangoInvalido)?;
             let bucket = bucket.map(Bucket::from).unwrap_or_else(|| {
-                range::pick_bucket(w.start, w.end, jiff::Timestamp::now().as_second())
+                range::pick_bucket(w.start, w.end, ahora.timestamp().as_second())
             });
-            let resp = llamar(
-                &socket,
-                &Request::Series {
-                    start: w.start,
-                    end: w.end,
-                    bucket,
-                },
-            )?;
+            let resp = caudalghost_core::client::serie(&socket, w.start, w.end, bucket, &ahora)
+                .map_err(clasifica_error_conexion)?;
             rechaza_si_error(&resp)?;
             if let Response::Series { points } = &resp {
                 let rows: Vec<render::SerieRow> = points
@@ -832,18 +844,18 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
                 if cli.formato() == Formato::Table {
                     if rows.is_empty() {
                         if !cli.quiet() {
-                            println!("{}", aviso_sin_datos_rango(rango));
+                            imprimir(&aviso_sin_datos_rango(rango));
                         }
                         return Ok(());
                     }
                     if !cli.quiet() {
                         if cli.color() {
-                            println!("{}", render::titulo(&titulo_txt));
+                            imprimir(&render::titulo(&titulo_txt));
                         } else {
-                            println!("{titulo_txt}");
+                            imprimir(&titulo_txt);
                         }
                         let totales: Vec<u64> = rows.iter().map(|r| r.rx + r.tx).collect();
-                        println!("{}", render::sparkline(&totales));
+                        imprimir(&render::sparkline(&totales));
                     }
                     // quiet=true: el título/sparkline ya se imprimieron arriba; emitir solo pinta el cuerpo + Σ.
                     imprimir(&render::emitir(
@@ -886,11 +898,11 @@ fn run(cli: &Cli) -> Result<(), SalidaError> {
             r.map_err(|e| SalidaError::Otro(e.to_string()))
         }
         Cmd::Completions { shell } => {
-            print!("{}", generar_completions(*shell));
+            escribir(&generar_completions(*shell));
             Ok(())
         }
         Cmd::Man => {
-            print!("{}", generar_man());
+            escribir(&generar_man());
             Ok(())
         }
     }
@@ -923,13 +935,16 @@ fn generar_man() -> String {
 /// por `render::emitir` en `-o json/csv/ndjson`. `all` conserva `lo` si `true`.
 fn filas_now_maquina(
     samples: &[caudalghost_core::types::Sample],
+    clases: &Clases,
     all: bool,
-) -> Vec<caudalghost_core::proto::TotalRow> {
-    agrega_series(samples)
+) -> Vec<render::IfaceRow> {
+    let filas = agrega_series(samples)
         .into_iter()
-        .filter(|(i, _, _, _)| all || i != "lo")
-        .map(|(iface, rx, tx, _serie)| caudalghost_core::proto::TotalRow { iface, rx, tx })
-        .collect()
+        .map(|(iface, rx, tx, _serie)| (iface, rx, tx))
+        .collect();
+    let mut filas = render::IfaceRow::desde(filas, clases);
+    filas.retain(|f| all || f.clase != Clase::Loopback);
+    filas
 }
 
 /// Envoltorio JSON consistente para `ping -o json`: mismo contrato `"schema":1`
@@ -1283,7 +1298,7 @@ mod tests {
             apps: vec![],
             flows: vec![],
         }];
-        let filas = super::filas_now_maquina(&samples, /*all=*/ false);
+        let filas = super::filas_now_maquina(&samples, &Default::default(), /*all=*/ false);
         assert_eq!(filas.len(), 1);
         assert_eq!(filas[0].iface, "eth0");
         // json de emitir sobre esas filas lleva "schema":1

@@ -1,15 +1,29 @@
 import { expect, test } from 'vitest';
-import { historyTotals, resetHistory, rangeToken, prettyRangeLabel } from './history-derive';
+import { withPct, ifaceItems, resetHistory, rangeToken, prettyRangeLabel } from './history-derive';
 
-test('historyTotals suma filas', () => {
-  expect(historyTotals([{ iface: 'eth0', rx: 10, tx: 1 }, { iface: 'wlan0', rx: 5, tx: 2 }])).toEqual({ rx: 15, tx: 3 });
+test('el porcentaje es sobre todo el rango, no sobre las filas visibles', () => {
+  const cien = Array.from({ length: 100 }, (_, i) => ({ name: `app${i}`, rx: 1000, tx: 0 }));
+  const r = withPct(cien, 10);
+  expect(r.length).toBe(10);
+  expect(r[0].pct).toBeCloseTo(1); // antes decía 10 %
 });
-test('historyTotals vacío', () => { expect(historyTotals([])).toEqual({ rx: 0, tx: 0 }); });
+test('withPct ordena por total y tolera un rango sin tráfico', () => {
+  const r = withPct([{ name: 'a', rx: 1, tx: 0 }, { name: 'b', rx: 2, tx: 1 }]);
+  expect(r.map((x) => [x.name, x.pct])).toEqual([['b', 75], ['a', 25]]);
+  expect(withPct([{ name: 'a', rx: 0, tx: 0 }])[0].pct).toBe(0);
+  expect(withPct([])).toEqual([]);
+});
+test('lo que no suma se lista al final y sin porcentaje', () => {
+  const total = [{ iface: 'lo', rx: 900, tx: 900 }, { iface: 'wg0', rx: 500, tx: 0 }, { iface: 'enp3s0', rx: 220, tx: 0 }, { iface: 'wlp2s0', rx: 780, tx: 0 }];
+  const filas = (showAll: boolean) => withPct(ifaceItems(total, ['enp3s0', 'wlp2s0'], showAll), Infinity).map((r) => [r.name, r.pct]);
+  expect(filas(false)).toEqual([['wlp2s0', 78], ['enp3s0', 22], ['wg0', null]]);
+  expect(filas(true)).toEqual([['wlp2s0', 78], ['enp3s0', 22], ['lo', null], ['wg0', null]]);
+});
 
 test('resetHistory vacía series/total/apps/hosts in-place', () => {
-  const h = { series: [{ ts: 1, rx: 2, tx: 3 }], total: [{ iface: 'eth0', rx: 1, tx: 1 }], apps: [{ app: 'x', rx: 1, tx: 1 }], hosts: [{ host: 'y', rx: 1, tx: 1 }] };
+  const h = { series: [{ ts: 1, rx: 2, tx: 3 }], total: [{ iface: 'eth0', rx: 1, tx: 1 }], suman: ['eth0'], red: { rx: 1, tx: 1 }, apps: [{ app: 'x', rx: 1, tx: 1 }], hosts: [{ host: 'y', rx: 1, tx: 1 }] };
   resetHistory(h);
-  expect(h).toEqual({ series: [], total: [], apps: [], hosts: [] });
+  expect(h).toEqual({ series: [], total: [], suman: [], red: { rx: 0, tx: 0 }, apps: [], hosts: [] });
 });
 
 const RS = [{ token: '7d', label: '7 días' }, { token: 'ayer', label: 'ayer' }];

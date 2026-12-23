@@ -1,10 +1,9 @@
 <script lang="ts">
   import { live } from '#lib/live.svelte.ts';
-  import { topApps } from '#lib/live-derive.ts';
+  import { topApps, perSecond } from '#lib/live-derive.ts';
   import { formatUnits } from '#lib/format.ts';
-  const apps = $derived(topApps(live.samples));
-  const secs = $derived(Math.max(1, Math.min(60, live.samples.length)));
-  const max = $derived(Math.max(1, ...apps.map((a) => a.rx + a.tx)));
+  const apps = $derived(perSecond(topApps(live.samples), live.secs));
+  const max = $derived(Math.max(...apps.map((a) => a.rx + a.tx)) || 1);
 </script>
 
 <section class="panel">
@@ -19,8 +18,8 @@
         <div class="row" class:first={i === 0}>
           <span class="nm">{a.app}</span>
           <span class="bar"><i style="width:{((a.rx + a.tx) / max) * 100}%"></i></span>
-          <span class="v rx">↓ {formatUnits(a.rx / secs, live.units)}/s</span>
-          <span class="v tx">↑ {formatUnits(a.tx / secs, live.units)}/s</span>
+          <span class="v rx">↓ {formatUnits(a.rx, live.units)}/s</span>
+          <span class="v tx">↑ {formatUnits(a.tx, live.units)}/s</span>
         </div>
       {/each}
     </div>

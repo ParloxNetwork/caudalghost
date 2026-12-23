@@ -1,6 +1,7 @@
 use crate::proto::Bucket;
 use crate::retention::{HOUR_RETENTION_SECS, MINUTE_RETENTION_SECS};
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use jiff::ZonedDateTime;
 
 /// Ventana temporal [start, end) en epoch UTC.
@@ -14,6 +15,11 @@ pub struct Window {
 // PRIMER INSTANTE de un día civil al primer instante del día siguiente, en la zona
 // horaria de `now`. Así respetan los días de 23/25 h de los cambios de horario y las
 // zonas donde ese día la medianoche no existe (el día empieza, p. ej., a la 01:00).
+
+/// Primer instante del día civil `d` en la zona `tz` (epoch UTC).
+pub(crate) fn inicio_de_dia(d: Date, tz: &TimeZone) -> Result<i64, jiff::Error> {
+    Ok(d.to_zoned_datetime(tz.clone())?.timestamp().as_second())
+}
 
 /// Lista canónica de tokens de rango válidos, en español, para reutilizar en
 /// el `--help` de la CLI y en el mensaje de error de `resolve`.
@@ -29,9 +35,7 @@ pub fn resolve(token: &str, now: &ZonedDateTime) -> Result<Window, String> {
     let hoy = now.date();
     // Primer instante del día civil `d` en la zona de `now`.
     let inicio = |d: Date| -> Result<i64, String> {
-        d.to_zoned_datetime(tz.clone())
-            .map(|z| z.timestamp().as_second())
-            .map_err(|e| format!("no pude calcular el inicio del día {d}: {e}"))
+        inicio_de_dia(d, tz).map_err(|e| format!("no pude calcular el inicio del día {d}: {e}"))
     };
     // Fin exclusivo del día civil `d`: el primer instante del día siguiente.
     let fin_de = |d: Date| -> Result<i64, String> {

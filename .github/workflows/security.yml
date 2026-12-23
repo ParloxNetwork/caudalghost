@@ -15,19 +15,25 @@ on:
     # último push (RUSTSEC, GHSA, etc.) sin depender de nueva actividad.
     - cron: "0 6 * * 1"
 
+# El token de estos jobs solo puede leer el repo. Actions fijadas por SHA (ver ci.yml).
+permissions:
+  contents: read
+
 jobs:
   cargo-audit:
     name: cargo-audit (RUSTSEC)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Instalar Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
 
       - name: Cache de cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Instalar cargo-audit
         run: cargo install cargo-audit --locked
@@ -36,18 +42,10 @@ jobs:
         run: cargo audit
 
       - name: cargo audit — backend de la GUI (Cargo.lock de Tauri)
-        # La edición GUI tiene su propio lockfile FUERA del workspace raíz: aquí
-        # viven glib/tauri/wry/webkit2gtk-rs/gtk-rs/soup/quick-xml. Sin este paso
-        # esa superficie NUNCA se auditaba (punto ciego). Corre desde la raíz, así
-        # que aplica el mismo audit.toml.
-        #
-        # INFORMATIVO (no bloquea) por ahora: esa pila arrastra advisories
-        # transitivos que dependen de que Tauri/wry actualicen su stack gtk-rs
-        # pineado (glib unsoundness, quick-xml DoS, crates gtk-rs sin mantener) —
-        # ninguno alcanzable en nuestro uso (la GUI no parsea XML de red ni tiene
-        # entrada de red). Se SURFACEAN aquí y se trackean en SECURITY.md; misma
-        # postura que npm-audit-gui. Endurecer a bloqueante cuando Tauri migre.
-        continue-on-error: true
+        # La edición GUI tiene su propio lockfile FUERA del workspace raíz: aquí viven
+        # tauri/wry/webkit2gtk/gtk/glib. Corre desde la raíz, así que aplica el mismo
+        # audit.toml. Bloquea, como el del workspace: desde Tauri 2.13 no arrastra
+        # ningún advisory.
         run: cargo audit --file crates/caudalghost-gui/src-tauri/Cargo.lock
 
   cargo-deny:
@@ -55,13 +53,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Instalar Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
 
       - name: Cache de cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # Instalamos el binario y corremos `cargo deny check` directamente (igual
       # que el job cargo-audit), en vez de la acción de terceros. Motivos:
@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -89,13 +89,15 @@ jobs:
       # esa acción EXIGE una licencia de pago (GITLEAKS_LICENSE) para cualquier
       # repo que pertenezca a una organización — que es nuestro caso
       # (ParloxNetwork) — y por eso fallaba en 6 s. El binario no requiere
-      # licencia. Pinneamos la versión y escaneamos toda la historia.
+      # licencia. Versión fija y SHA-256 verificado; escanea toda la historia.
       - name: Gitleaks (binario OSS, historia completa)
         env:
           GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
           set -euo pipefail
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o gitleaks.tar.gz
+          curl --proto '=https' --tlsv1.2 -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o gitleaks.tar.gz
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum -c -
           tar -xzf gitleaks.tar.gz gitleaks
           ./gitleaks git . --no-banner --redact
 
@@ -104,10 +106,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Instalar semgrep (CLI OSS)
-        run: pipx install semgrep
+        run: pipx install semgrep==1.190.0
 
       # semgrep-action@v1 está deprecada; corremos el CLI oficial sin token
       # (las reglas p/rust y p/secrets son del registro público OSS).
@@ -133,10 +135,10 @@ jobs:
         working-directory: crates/caudalghost-gui
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Instalar Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: "npm"
@@ -145,18 +147,20 @@ jobs:
       - name: npm ci
         run: npm ci
 
-      - name: npm audit --omit=dev
-        # No hard-fail todavía: se deja como aviso mientras se calibra el
-        # umbral (severidad/allowlist) para el frontend de la GUI.
-        continue-on-error: true
+      # Bloquea por lo que viaja en la app. Las herramientas de build se informan.
+      - name: npm audit (dependencias de la app)
         run: npm audit --omit=dev
+
+      - name: npm audit (todo, informativo)
+        continue-on-error: true
+        run: npm audit
 
   gui-surface-guard:
     name: GUI surface guard (anti-regresión de superficie minimizada)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verificar que la superficie de la GUI sigue minimizada
         shell: bash

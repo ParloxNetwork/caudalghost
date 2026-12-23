@@ -7,12 +7,12 @@
   import Controls from '#lib/Controls.svelte';
   import { live, startLive, reconnect, view } from '#lib/live.svelte.ts';
   import HistoryView from '#lib/HistoryView.svelte';
-  import { throughputSeries, currentRate, topHosts } from '#lib/live-derive.ts';
+  import { throughputSeries, currentRate, topHosts, perSecond } from '#lib/live-derive.ts';
   import { formatUnits } from '#lib/format.ts';
 
-  const series = $derived(throughputSeries(live.samples, live.showAll));
-  const rate = $derived(currentRate(live.samples, live.showAll));
-  const hosts = $derived(topHosts(live.samples));
+  const series = $derived(throughputSeries(live.samples, live.suman));
+  const rate = $derived(currentRate(live.samples, live.suman));
+  const hosts = $derived(perSecond(topHosts(live.samples), live.secs));
 
   // Tras unos segundos sin contacto, dejamos de decir "sigo reintentando" y
   // pasamos a un aviso accionable según la causa. Un parpadeo breve no alarma.

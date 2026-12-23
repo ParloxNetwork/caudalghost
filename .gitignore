@@ -13,8 +13,9 @@ node_modules/
 **/.svelte-kit/
 crates/caudalghost-gui/build/
 
-# Paquetes generados
+# Paquetes generados (dist-archive/: copia local por versión, ver scripts/build-debs.sh)
 *.deb
+dist-archive/
 
 # Basura de SO / editores
 .DS_Store

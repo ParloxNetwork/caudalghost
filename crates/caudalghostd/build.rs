@@ -11,6 +11,17 @@ use aya_build::{Package, Toolchain};
 use cargo_metadata::MetadataCommand;
 
 fn main() -> anyhow::Result<()> {
+    // Para compilar y probar el daemon sin el toolchain eBPF (nightly + bpf-linker), p. ej.
+    // en CI. El objeto BPF queda vacío: al arrancar no carga, y el daemon avisa y sigue en
+    // modo solo-interfaz. No es para distribuir (build-debs.sh lo rechaza).
+    println!("cargo:rerun-if-env-changed=CAUDALGHOST_SIN_EBPF");
+    if std::env::var_os("CAUDALGHOST_SIN_EBPF").is_some() {
+        println!(
+            "cargo:warning=daemon SIN la pieza eBPF (CAUDALGHOST_SIN_EBPF): solo para pruebas"
+        );
+        let salida = std::path::Path::new(&std::env::var("OUT_DIR")?).join("bpf");
+        return std::fs::write(salida, []).context("no pude escribir el objeto BPF vacío");
+    }
     let metadata = MetadataCommand::new()
         .no_deps()
         .exec()

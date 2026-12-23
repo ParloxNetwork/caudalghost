@@ -124,7 +124,7 @@ fn etiqueta_modo(mode: Mode, focus: Focus) -> String {
 
 /// Segmentos del pie contextual: primero el indicador de modo (`etiqueta_modo`),
 /// luego las teclas relevantes al modo/foco actual, y siempre termina en "? ayuda"
-/// (Task 11). El texto exacto de las teclas globales (pausa/incluir lo/unidades) lo
+/// (Task 11). El texto exacto de las teclas globales (pausa/ver lo/unidades) lo
 /// construye `draw_footer`, que sustituye el segmento correspondiente por el label
 /// dinámico de `model.units`; aquí se deja el marcador base para los tests puros.
 fn segmentos_pie(mode: Mode, focus: Focus) -> Vec<String> {
@@ -153,7 +153,7 @@ fn segmentos_pie(mode: Mode, focus: Focus) -> Vec<String> {
             segs.push("Esc/← volver".to_string());
         }
     }
-    segs.push("p pausa · a incluir lo · u unidades".to_string());
+    segs.push("p pausa · a ver lo · u unidades".to_string());
     segs.push("? ayuda".to_string());
     segs
 }
@@ -568,10 +568,7 @@ pub fn draw_footer(frame: &mut Frame, model: &LiveModel, area: Rect) {
     let segs = segmentos_pie(model.mode, model.focus);
     let modo = segs.first().cloned().unwrap_or_default();
     let ayuda = segs.last().cloned().unwrap_or_default();
-    let universal = format!(
-        "p pausa · a incluir lo · u unidades: {}",
-        model.units.label()
-    );
+    let universal = format!("p pausa · a ver lo · u unidades: {}", model.units.label());
     let mut spans = vec![Span::styled(format!(" {modo}"), tenue)];
     for texto in ["q/Esc salir".to_string(), universal, ayuda] {
         let estilo = if model.flash_frames > 0
@@ -670,10 +667,7 @@ pub fn draw_apps(frame: &mut Frame, model: &LiveModel, area: Rect) {
             !filtro_activo || crate::live::state::nombre_coincide(app, &model.filtro)
         })
         .collect();
-    let secs = model
-        .samples
-        .len()
-        .clamp(1, crate::live::state::PANEL_WINDOW_SECS) as u64;
+    let secs = model.segundos_panel();
     let max = apps.iter().map(|(_, rx, tx)| rx + tx).max().unwrap_or(0);
     let enfocado = model.focus == Focus::Apps;
     // Aviso de filas ocultas: si hay más apps que espacio visible, se reserva la
@@ -804,6 +798,31 @@ fn draw_hist_panel(
     units: crate::render::UnitMode,
     seleccionado: Option<usize>,
 ) {
+    draw_hist_panel_suma(
+        frame,
+        area,
+        titulo,
+        col_nombre,
+        items,
+        units,
+        seleccionado,
+        &|_| true,
+    );
+}
+
+/// Como `draw_hist_panel`, pero solo las filas que cumplen `suma` entran en la franja y
+/// en los porcentajes. Las demás se listan en gris y sin % (deben ir al final).
+#[allow(clippy::too_many_arguments)]
+fn draw_hist_panel_suma(
+    frame: &mut Frame,
+    area: Rect,
+    titulo: &str,
+    col_nombre: &str,
+    items: &[(String, u64, u64)],
+    units: crate::render::UnitMode,
+    seleccionado: Option<usize>,
+    suma: &dyn Fn(&str) -> bool,
+) {
     use ratatui::layout::{Direction, Layout};
     let block = Block::default()
         .borders(Borders::ALL)
@@ -820,8 +839,12 @@ fn draw_hist_panel(
         .split(inner);
 
     // Franja de proporción
-    let total: u64 = items.iter().map(|(_, rx, tx)| rx + tx).sum();
-    let valores: Vec<u64> = items.iter().map(|(_, rx, tx)| rx + tx).collect();
+    let valores: Vec<u64> = items
+        .iter()
+        .filter(|(nombre, _, _)| suma(nombre))
+        .map(|(_, rx, tx)| rx + tx)
+        .collect();
+    let total: u64 = valores.iter().sum();
     let segs = segmentos_franja(&valores, partes[0].width as usize);
     let spans: Vec<Span> = segs
         .iter()
@@ -847,20 +870,23 @@ fn draw_hist_panel(
         .enumerate()
         .map(|(i, (nombre, rx, tx))| {
             let t = rx + tx;
-            let pct = if total == 0 {
-                0.0_f64
+            let (color, pct) = if !suma(nombre) {
+                (Color::DarkGray, "—".to_string())
+            } else if total == 0 {
+                (color_entidad(i), "0.0%".to_string())
             } else {
-                t as f64 / total as f64 * 100.0
+                let pct = t as f64 / total as f64 * 100.0;
+                (color_entidad(i), format!("{pct:.1}%"))
             };
             let row = Row::new(vec![
                 ratatui::widgets::Cell::from(Span::styled(
                     nombre.clone(),
-                    Style::default().fg(color_entidad(i)),
+                    Style::default().fg(color),
                 )),
                 ratatui::widgets::Cell::from(format_units(*rx, units)),
                 ratatui::widgets::Cell::from(format_units(*tx, units)),
                 ratatui::widgets::Cell::from(format_units(t, units)),
-                ratatui::widgets::Cell::from(format!("{pct:.1}%")),
+                ratatui::widgets::Cell::from(pct),
             ]);
             if seleccionado == Some(i) {
                 row.style(Style::default().add_modifier(Modifier::REVERSED))
@@ -1008,22 +1034,39 @@ pub fn draw_hist_apps(frame: &mut Frame, model: &LiveModel, area: Rect) {
     );
 }
 
-/// Panel de histórico de interfaces: totales acumulados, orden desc. Oculta lo salvo show_all.
+/// Aviso para el título cuando hay interfaces listadas que no suman (VPN, puentes…).
+const AVISO_NO_SUMA: &str = "gris: no suma";
+
+/// Une los avisos presentes del título de un panel.
+fn unir_avisos(avisos: [Option<String>; 2]) -> Option<String> {
+    let v: Vec<String> = avisos.into_iter().flatten().collect();
+    (!v.is_empty()).then(|| v.join(" · "))
+}
+
+/// Panel de histórico de interfaces: totales acumulados, primero las físicas. Las que no
+/// suman en el total van en gris. Oculta lo salvo show_all.
 pub fn draw_hist_ifaces(frame: &mut Frame, model: &LiveModel, area: Rect) {
     let mut items: Vec<(String, u64, u64)> = model
         .hist_ifaces
         .iter()
-        .filter(|r| model.show_all || r.iface != "lo")
+        .filter(|r| model.listar(&r.iface))
         .map(|r| (r.iface.clone(), r.rx, r.tx))
         .collect();
-    items.sort_by_key(|(_, rx, tx)| std::cmp::Reverse(rx + tx));
+    items.sort_by_key(|(i, rx, tx)| (model.clases.de(i), std::cmp::Reverse(rx + tx)));
+    let suman = model
+        .clases
+        .cuentan(model.hist_ifaces.iter().map(|r| r.iface.as_str()));
     let enfocado = model.focus == Focus::Interfaces;
     let seleccionado = enfocado.then_some(model.selected_row);
     let seleccion = (enfocado && !items.is_empty())
         .then(|| format!("sel {}/{}", model.selected_row + 1, items.len()));
-    let extra = extra_con_rango(seleccion, rango_titulo(model));
+    let hay_grises = items.iter().any(|(i, _, _)| !suman.contains(i));
+    let extra = unir_avisos([
+        extra_con_rango(seleccion, rango_titulo(model)),
+        hay_grises.then(|| AVISO_NO_SUMA.to_string()),
+    ]);
     let titulo = titulo_panel("interfaces", "histórico", extra.as_deref());
-    draw_hist_panel(
+    draw_hist_panel_suma(
         frame,
         area,
         &titulo,
@@ -1031,19 +1074,14 @@ pub fn draw_hist_ifaces(frame: &mut Frame, model: &LiveModel, area: Rect) {
         &items,
         model.units,
         seleccionado,
+        &|iface| suman.contains(iface),
     );
 }
 
 /// Panel de interfaces con tasas, sparkline y (si existe) IP en gris indentada.
 pub fn draw_ifaces(frame: &mut Frame, model: &LiveModel, area: Rect) {
     let filtro_activo = !model.filtro.is_empty() && model.focus == Focus::Interfaces;
-    let extra = filtro_activo.then(|| format!("filtro: {}", model.filtro));
-    let titulo = titulo_panel("interfaces", "ahora", extra.as_deref());
-    let block = Block::default().borders(Borders::ALL).title(titulo);
-    let secs = model
-        .samples
-        .len()
-        .clamp(1, crate::live::state::PANEL_WINDOW_SECS) as u64;
+    let secs = model.segundos_panel();
     let max_lines = area.height.saturating_sub(2) as usize; // dentro de los bordes
     let mut lines: Vec<Line> = Vec::new();
     let enfocado = model.focus == Focus::Interfaces;
@@ -1054,6 +1092,19 @@ pub fn draw_ifaces(frame: &mut Frame, model: &LiveModel, area: Rect) {
             !filtro_activo || crate::live::state::nombre_coincide(iface, &model.filtro)
         })
         .collect();
+    let suman = model.suman();
+    let extra = unir_avisos([
+        filtro_activo.then(|| format!("filtro: {}", model.filtro)),
+        filas
+            .iter()
+            .any(|(iface, _, _, _)| !suman.contains(iface))
+            .then(|| AVISO_NO_SUMA.to_string()),
+    ]);
+    let block = Block::default().borders(Borders::ALL).title(titulo_panel(
+        "interfaces",
+        "ahora",
+        extra.as_deref(),
+    ));
     // Aviso de filas ocultas: cada interfaz ocupa 1 línea (o 2 si tiene IP). Si al
     // menos una no cabe en el espacio visible, se reserva la última línea visible
     // para "+N más — Enter para expandir" (Task 11, mismo patrón que draw_apps/
@@ -1094,7 +1145,9 @@ pub fn draw_ifaces(frame: &mut Frame, model: &LiveModel, area: Rect) {
         } else {
             Style::default()
         };
-        if nivel != Nivel::Verde {
+        if !suman.contains(iface) {
+            row_style = Style::default().fg(Color::DarkGray);
+        } else if nivel != Nivel::Verde {
             row_style = row_style.fg(color_nivel(nivel));
         }
         if enfocado && row_idx == model.selected_row {
@@ -2404,6 +2457,39 @@ mod tests {
                 "el overlay debe listar la tecla {tecla:?}: {s:?}"
             );
         }
+    }
+
+    #[test]
+    fn la_vpn_se_lista_pero_no_entra_en_el_porcentaje() {
+        use caudalghost_core::iface::Clase;
+        use caudalghost_core::proto::TotalRow;
+        let fila = |iface: &str, rx| TotalRow {
+            iface: iface.into(),
+            rx,
+            tx: 0,
+        };
+        let mut m = LiveModel {
+            hist_ifaces: vec![
+                fila("corp0", 5_000),
+                fila("enp3s0", 220),
+                fila("wlp2s0", 780),
+            ],
+            ..Default::default()
+        };
+        m.clases.poner("corp0", Clase::Virtual);
+        let s = render_area(&m, 60, 8, draw_hist_ifaces);
+        assert!(
+            s.contains("78.0%") && s.contains("22.0%"),
+            "% sobre la red física: {s:?}"
+        );
+        assert!(
+            s.contains("corp0") && s.contains('—'),
+            "se lista, sin %: {s:?}"
+        );
+        assert!(s.contains("gris: no suma"), "y se explica por qué: {s:?}");
+        // Sin nada virtual que explicar, no se añade ruido.
+        m.hist_ifaces.remove(0);
+        assert!(!render_area(&m, 60, 8, draw_hist_ifaces).contains("gris"));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 <footer class="controls">
   <button onclick={cycleUnits}>unidades: <b>{unitLabel(live.units)}</b></button>
   <button class:active={live.paused} onclick={togglePause}>{live.paused ? '▶ reanudar' : '⏸ pausa'}</button>
-  <button class:active={live.showAll} onclick={toggleShowAll}>incluir lo</button>
+  <button class:active={live.showAll} onclick={toggleShowAll}>ver lo</button>
   <span class="sig"><span class="ver">v{__APP_VERSION__}</span> | Hecho con <span class="h">❤</span> por Parlox Network</span>
 </footer>
 

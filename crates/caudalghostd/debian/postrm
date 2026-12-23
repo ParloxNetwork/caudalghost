@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+# `apt purge` borra también el histórico: dice qué apps usas y con quién hablan, y quien
+# purga espera que no quede nada. `apt remove` y las actualizaciones lo conservan.
+# Escritorio y servidor comparten la base: si queda instalada la otra edición (su
+# daemon sigue ahí), no se toca.
+if [ "$1" = "purge" ] && [ ! -e /usr/sbin/caudalghostd ]; then
+    # Archivo por archivo: si alguien guardó algo más ahí (una copia), no es nuestro.
+    rm -f /var/lib/caudalghost/caudal.db /var/lib/caudalghost/caudal.db-wal \
+          /var/lib/caudalghost/caudal.db-shm /var/lib/caudalghost/caudal.db.corrupt
+    rmdir /var/lib/caudalghost 2>/dev/null || true
+fi
+
+#DEBHELPER#
+
+exit 0

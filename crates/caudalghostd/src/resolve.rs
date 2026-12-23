@@ -98,8 +98,10 @@ fn now_epoch() -> i64 {
 /// Atribuye cada IP al nombre de la pregunta (lo que la app pidió), o al nombre
 /// del propio registro si no hay pregunta. Tolerante: omite lo que no encaje.
 pub fn parse_monitor_answer(params: &serde_json::Value) -> Vec<(IpAddr, String)> {
+    // Sin el punto final y en minúsculas: DNS no las distingue, y `Ejemplo.COM` saldría
+    // en las listas como un host distinto de `ejemplo.com`.
     fn strip_dot(s: &str) -> String {
-        s.strip_suffix('.').unwrap_or(s).to_string()
+        s.strip_suffix('.').unwrap_or(s).to_ascii_lowercase()
     }
     let q_name = params
         .get("question")
@@ -268,6 +270,16 @@ mod tests {
     #[test]
     fn null_resolver_siempre_none() {
         assert_eq!(NullResolver.lookup(ip(9)), None);
+    }
+
+    #[test]
+    fn el_mismo_sitio_con_otras_mayusculas_no_es_otro_host() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"question":[{"class":1,"type":1,"name":"WWW.Ejemplo.COM."}],
+                "answer":[{"rr":{"key":{"class":1,"type":1,"name":"x"},"address":[1,2,3,4]}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_monitor_answer(&v)[0].1, "www.ejemplo.com");
     }
 
     #[test]

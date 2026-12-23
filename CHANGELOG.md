@@ -2,6 +2,49 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es/). Versionado semántico.
 
+## [0.8.3] — 2026-12-23
+
+### Una sola cifra
+
+El mismo rango podía dar totales distintos según la pantalla, porque cada una sumaba interfaces diferentes. Ahora hay
+una sola regla para el daemon, la CLI, la TUI y la GUI: **el total es lo que cruza tus interfaces físicas**. La VPN,
+los puentes y Docker se siguen listando, marcados y aparte: sus bytes ya pasan por la física, y sumarlos los contaba
+dos veces. El loopback (tráfico interno del equipo) nunca suma.
+
+- **`serie` y el histórico de la GUI ya no suman el loopback** ni las interfaces virtuales. Con datos de prueba, 30 días
+  de bajada daban 35,6 GiB en `total` y 113 GiB en `serie`; por la red habían pasado 27,1.
+- **GUI, «Hosts · ahora»:** mostraba la suma de 60 segundos rotulada «/s», hasta 60 veces más de lo real.
+- **Días en tu hora local:** en `serie` y en la gráfica, cada día se cortaba en UTC. En Ecuador, cada fila salía con la
+  fecha del día anterior.
+- **`hosts` de un día de hace más de 90 días** devolvía los del día siguiente. Ahora elige el correcto y avisa de que es
+  aproximado: de esa antigüedad solo se conserva el total de cada día UTC.
+- **`serie` de más de 90 días** incluye la hora en curso, y su suma coincide con `total`.
+- **«Ahora» es ahora:** al reanudar el equipo, la vista en vivo seguía mostrando durante un minuto el tráfico de antes de
+  suspenderlo. Y la media de cada app, interfaz y host se calcula sobre el tiempo transcurrido, no sobre el número de
+  muestras.
+- **Porcentajes de la GUI** sobre todo el rango, no sobre las diez filas visibles. El resto se resume al pie.
+- **Dominios de país:** `gob.ec`, `com.ec`, `edu.ec` y similares contaban como un solo host. Ahora se ve cada sitio
+  (`sri.gob.ec`). Lo ya guardado no se puede separar.
+
+Limitaciones conocidas de la medición por app: el tráfico interno del equipo cuenta en apps y hosts, y la subida de
+una app que envía a trozos puede salir mayor que la real.
+
+### CLI
+
+- `total` y `now` (csv/json) añaden al final la columna `clase`: `fisica`, `virtual` o `loopback`. La fila de suma de
+  `total` pasa a llamarse «Σ red».
+- Cerrar la tubería (`caudalghost … | head`) termina en silencio, en vez de con un error interno.
+
+### Paquete y seguridad
+
+- **`apt purge` borra el histórico** (`/var/lib/caudalghost`). `apt remove` y las actualizaciones lo conservan.
+- **Tauri 2.13 en la GUI:** cierra los avisos de seguridad que dependían de su pila gráfica (glib, quick-xml, tao). Las
+  auditorías quedan a cero, sin excepciones.
+- Guía de instalación reescrita: describía dos paquetes que ya no existen.
+- **CI:** permisos de solo lectura, y las pruebas del daemon y de la GUI bloquean.
+
+Protocolo y base de datos: solo añadidos compatibles. Se instala como actualización y conserva el histórico.
+
 ## [0.8.2] — 2026-12-09
 
 ### Seguridad — dependencias al día (sin cambios en el protocolo ni en el formato de datos)

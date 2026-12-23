@@ -1,19 +1,23 @@
-# dist/ — Artefactos de despliegue de CaudalGhost (F5)
+# Archivos de sistema de CaudalGhost
 
-Ficheros de empaquetado/servicio (entregables, van en el repo). NO son código.
+Qué instala el paquete, dónde y para qué.
 
-| Fichero | Se instala en | Qué hace |
+| Archivo | Se instala en | Qué hace |
 |---|---|---|
-| `systemd/caudalghostd.service` | `/usr/lib/systemd/system/` | Corre el daemon como servicio de sistema, usuario `caudalghost`, con `CAP_BPF`/`CAP_PERFMON` vía `AmbientCapabilities` (sin sudo), endurecido y compatible con eBPF. `Type=notify` + `WatchdogSec`. |
-| `sysusers.d/caudalghost.conf` | `/usr/lib/sysusers.d/` | Crea el usuario/grupo de sistema `caudalghost` al instalar (vía `systemd-sysusers`). |
-| `polkit/10-caudalghost-resolved.rules` | `/usr/share/polkit-1/rules.d/` | Autoriza al usuario `caudalghost` la acción `org.freedesktop.resolve1.subscribe-query-results` para que F4 resuelva hostnames sin sudo. |
+| `systemd/caudalghostd.service` | `/usr/lib/systemd/system/` | Corre el daemon como usuario `caudalghost`, solo con `CAP_BPF` y `CAP_PERFMON` (sin root), en un entorno aislado que no puede abrir sockets de red. |
+| `systemd/server-acl-off.conf` | `/usr/lib/systemd/system/caudalghostd.service.d/` | Solo en la edición servidor: limita la consulta a los miembros del grupo `caudalghost`. |
+| `sysusers.d/caudalghost.conf` | `/usr/lib/sysusers.d/` | Crea el usuario y el grupo de sistema `caudalghost`. |
+| `polkit/10-caudalghost-resolved.rules` | `/usr/share/polkit-1/rules.d/` | Permite a ese usuario una única acción: leer las respuestas de systemd-resolved, para mostrar nombres de host en vez de IPs. |
+| `applications/caudalghost-gui.desktop` | `/usr/share/applications/` | Entrada del menú (edición escritorio). |
+| `metainfo/net.parlox.caudalghost.metainfo.xml` | `/usr/share/metainfo/` | Ficha para las tiendas de software (edición escritorio). |
 
-La instalación (crear usuario, copiar unit, `daemon-reload`, `enable`, añadir el
-usuario de escritorio al grupo `caudalghost`) la hacen los paquetes de los
-Planes 3 (.deb) y 4 (Arch/AUR). El runtime no usa `sudo`; root solo se necesita
-una vez, al instalar el paquete.
+El histórico vive en `/var/lib/caudalghost/`. `apt remove` lo conserva; `apt purge` lo borra.
 
-## Validación
-- `systemd-analyze verify systemd/caudalghostd.service` (sin errores; el aviso de `ExecStart` no instalado es esperado fuera del sistema empaquetado).
-- `systemd-analyze security --offline=true systemd/caudalghostd.service` (puntaje de exposición).
-- `node --check polkit/10-caudalghost-resolved.rules` (sintaxis JS).
+Privilegios: solo hacen falta para instalar. En el uso diario no se necesita sudo.
+
+## Validar cambios en estos archivos
+
+- `systemd-analyze verify systemd/caudalghostd.service` (fuera de un sistema con el paquete instalado avisa de que falta `ExecStart`: es normal).
+- `systemd-analyze security --offline=true systemd/caudalghostd.service` da el nivel de exposición.
+- `appstreamcli validate metainfo/net.parlox.caudalghost.metainfo.xml` y `desktop-file-validate applications/caudalghost-gui.desktop`.
+- `node --check - < polkit/10-caudalghost-resolved.rules` revisa la sintaxis de la regla (es JavaScript; por stdin, porque Node no reconoce la extensión).

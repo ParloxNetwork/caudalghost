@@ -20,8 +20,9 @@ pub fn apply_pong(model: &mut LiveModel, resp: &Response) {
 
 /// Aplica una respuesta Snapshot al modelo (samples de la ventana).
 pub fn apply_snapshot(model: &mut LiveModel, resp: &Response) {
-    if let Response::Snapshot { samples } = resp {
+    if let Response::Snapshot { samples, clases } = resp {
         model.samples = samples.clone();
+        model.clases = clases.clone();
         model.connected = true;
     }
 }
@@ -33,7 +34,7 @@ pub fn mark_disconnected(model: &mut LiveModel) {
 
 /// Aplica una respuesta Total (interfaces) al histórico acumulado.
 pub fn apply_total_ifaces(model: &mut LiveModel, resp: &Response) {
-    if let Response::Total { rows } = resp {
+    if let Response::Total { rows, .. } = resp {
         model.hist_ifaces = rows.clone();
     }
 }
@@ -322,6 +323,7 @@ mod tests {
                 apps: vec![],
                 flows: vec![],
             }],
+            clases: serde_json::from_str(r#"{"corp0":"virtual"}"#).unwrap(),
         };
         apply_pong(&mut m, &pong);
         apply_snapshot(&mut m, &snap);
@@ -329,6 +331,11 @@ mod tests {
         assert!(m.ebpf);
         assert_eq!(m.samples.len(), 1);
         assert!(m.connected);
+        assert_eq!(
+            m.clases.de("corp0"),
+            caudalghost_core::iface::Clase::Virtual,
+            "las clases del daemon llegan al modelo"
+        );
     }
 
     #[test]
@@ -348,6 +355,7 @@ mod tests {
                 rx: 5000,
                 tx: 600,
             }],
+            clases: Default::default(),
         };
         apply_total_apps(&mut m, &ra);
         apply_total_ifaces(&mut m, &ri);

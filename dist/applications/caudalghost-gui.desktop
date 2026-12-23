@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=CaudalGhost
-Comment=Monitor de uso de red: qué apps y a qué servidores consume tu conexión. Solo observa, no es firewall.
+Comment=Monitor de uso de red: qué apps usan tu conexión y con qué hosts hablan. Solo observa, no es firewall.
 Exec=caudalghost-gui
 Icon=caudalghost-gui
 Terminal=false

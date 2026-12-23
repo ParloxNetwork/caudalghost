@@ -1,4 +1,6 @@
-use crate::proto::{Request, Response};
+use crate::proto::{Bucket, Request, Response, SeriePoint};
+use crate::serie;
+use jiff::ZonedDateTime;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -44,6 +46,47 @@ pub fn call(socket: &Path, req: &Request) -> anyhow::Result<Response> {
     stream.write_all(line.as_bytes())?;
     let resp = read_capped_line(BufReader::new(stream), MAX_RESPONSE_BYTES)?;
     Ok(serde_json::from_str(&resp)?)
+}
+
+/// Serie del caudal en [start, end) por cubos de `cubo`, con los días cortados en la
+/// hora local de `ahora`. La usan la CLI y la GUI: mismas barras en las dos.
+pub fn serie(
+    socket: &Path,
+    start: i64,
+    end: i64,
+    cubo: Bucket,
+    ahora: &ZonedDateTime,
+) -> anyhow::Result<Response> {
+    let (now, tz) = (ahora.timestamp().as_second(), ahora.time_zone());
+    // De hace más de dos años solo queda el día UTC. Si el rango empieza antes, se parte
+    // ahí: lo viejo por día UTC, y lo reciente, que sí tiene horas, por día local.
+    let limite = serie::horas_desde(now);
+    let trozos = if cubo == Bucket::Day && start < limite && limite < end {
+        vec![(start, limite), (limite, end)]
+    } else {
+        vec![(start, end)]
+    };
+    let mut puntos: Vec<SeriePoint> = Vec::new();
+    for (start, end) in trozos {
+        let bucket = serie::cubo_a_pedir(cubo, start, end, now, tz);
+        let mut nuevos = match call(socket, &Request::Series { start, end, bucket })? {
+            Response::Series { points } if cubo == Bucket::Day => {
+                serie::plegar_a_dias(points, bucket, tz)
+            }
+            Response::Series { points } => points,
+            otra => return Ok(otra),
+        };
+        // El día del corte puede venir en los dos trozos: es una sola barra.
+        if let (Some(p), Some(n)) = (puntos.last_mut(), nuevos.first()) {
+            if p.ts == n.ts {
+                p.rx += n.rx;
+                p.tx += n.tx;
+                nuevos.remove(0);
+            }
+        }
+        puntos.append(&mut nuevos);
+    }
+    Ok(Response::Series { points: puntos })
 }
 
 /// Lee una línea acotada a `max` bytes. Si se alcanza el tope sin `\n`, corta y
@@ -160,6 +203,85 @@ mod tests {
         });
         let resp = call(&sock, &Request::Ping).unwrap();
         assert!(matches!(resp, Response::Pong { version, .. } if version == "9.9.9"));
+    }
+
+    #[test]
+    fn serie_por_dia_pide_horas_y_las_junta_en_dias_locales() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("fake.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut linea = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut linea)
+                .unwrap();
+            assert!(linea.contains(r#""bucket":"hour""#), "{linea}");
+            // 12-dic 20:00 y 23:00 en Ecuador (13-dic en UTC), y 13-dic 08:00.
+            stream
+                .write_all(
+                    br#"{"type":"series","points":[{"ts":1797123600,"rx":4,"tx":1},{"ts":1797134400,"rx":6,"tx":1},{"ts":1797166800,"rx":9,"tx":1}]}"#,
+                )
+                .unwrap();
+            stream.write_all(b"\n").unwrap();
+        });
+        let ahora = "2026-12-23T12:00:00-05:00[-05:00]".parse().unwrap();
+        let r = serie(&sock, 1_797_051_600, 1_798_045_200, Bucket::Day, &ahora).unwrap();
+        let Response::Series { points } = r else {
+            panic!("no es Series")
+        };
+        let v: Vec<_> = points.iter().map(|p| (p.ts, p.rx, p.tx)).collect();
+        assert_eq!(v, [(1_797_051_600, 10, 2), (1_797_138_000, 9, 1)]); // medianoches locales
+    }
+
+    #[test]
+    fn un_rango_que_empieza_hace_anios_no_estropea_los_dias_recientes() {
+        // Las horas duran dos años. Solo lo más viejo puede ir por día UTC; lo reciente
+        // se sigue cortando en hora local.
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("fake.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let daemon = std::thread::spawn(move || {
+            let mut pedidas = Vec::new();
+            for resp in [
+                // 10-ene-2024 (día UTC) · 12-dic-2026 a las 20:00 en Ecuador.
+                r#"{"type":"series","points":[{"ts":1704844800,"rx":3,"tx":0}]}"#,
+                r#"{"type":"series","points":[{"ts":1797123600,"rx":4,"tx":0}]}"#,
+            ] {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut l = String::new();
+                BufReader::new(s.try_clone().unwrap())
+                    .read_line(&mut l)
+                    .unwrap();
+                pedidas.push(serde_json::from_str::<Request>(&l).unwrap());
+                s.write_all(format!("{resp}\n").as_bytes()).unwrap();
+            }
+            pedidas
+        });
+        let ahora: ZonedDateTime = "2026-12-23T12:00:00-05:00[-05:00]".parse().unwrap();
+        let (ini, fin) = (1_700_000_000, 1_798_045_200);
+        let Response::Series { points } = serie(&sock, ini, fin, Bucket::Day, &ahora).unwrap()
+        else {
+            panic!("no es Series")
+        };
+        let v: Vec<_> = points.iter().map(|p| (p.ts, p.rx)).collect();
+        assert_eq!(v, [(1_704_862_800, 3), (1_797_051_600, 4)]); // 10-ene y 12-dic, 00:00 locales
+        let pedidas = daemon.join().unwrap();
+        let [Request::Series {
+            start: a,
+            end: b,
+            bucket: Bucket::Day,
+        }, Request::Series {
+            start: c,
+            end: d,
+            bucket: Bucket::Hour,
+        }] = pedidas[..]
+        else {
+            panic!("{pedidas:?}")
+        };
+        assert_eq!((a, d), (ini, fin));
+        assert_eq!(b, c, "sin hueco ni solape entre las dos");
+        assert_eq!(b % 86_400, 0, "y el corte, en día UTC exacto");
     }
 
     /// Una respuesta gigante SIN '\n' se corta al tope y devuelve error, en vez
