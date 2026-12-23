@@ -60,17 +60,54 @@ pub const APP_FAMILY: Family = Family {
     wm_suffix: "_app",
 };
 
-/// Sufijos públicos de dos niveles más comunes (lista curada mínima — NO es la
-/// PSL completa; desviación consciente por footprint, ver spec §7).
-const TWO_LEVEL_SUFFIXES: &[&str] = &[
-    "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk", "co.jp", "co.nz", "co.za", "com.au", "net.au",
-    "org.au", "com.br", "com.mx", "com.ar", "com.co", "com.tr", "com.cn", "com.hk", "com.sg",
-    "com.tw",
+/// Segundo nivel que, bajo un dominio de país, es un sufijo y no un sitio: `com.ec`,
+/// `gob.ec`, `co.uk`. Lista curada, no la Public Suffix List completa (por tamaño).
+const SEGUNDO_NIVEL: &[&str] = &[
+    "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "gub", "mil", "ne", "net", "or", "org",
 ];
 
+/// Los que solo lo son en ese país. (Ponerlos arriba rompería sitios normales: `id.au`
+/// es un sufijo, pero `id.me` es una empresa.)
+const SEGUNDO_NIVEL_PAIS: &[(&str, &[&str])] = &[
+    ("ar", &["int", "tur"]),
+    ("at", &["gv"]),
+    ("au", &["asn", "id"]),
+    (
+        "br",
+        &[
+            "adv", "art", "blog", "eng", "ind", "inf", "jus", "leg", "med", "mp", "tv",
+        ],
+    ),
+    ("ec", &["fin", "info", "k12", "med", "pro"]),
+    ("es", &["nom"]),
+    ("fr", &["asso", "nom"]),
+    ("id", &["sch", "web"]),
+    ("il", &["k12", "muni"]),
+    ("in", &["firm", "gen", "ind", "nic", "res"]),
+    ("jp", &["ad", "ed", "gr", "lg"]),
+    ("kr", &["pe", "re"]),
+    ("nz", &["gen", "govt", "school"]),
+    ("pe", &["nom"]),
+    ("th", &["in", "mi"]),
+    ("tr", &["bel", "gen", "k12", "web"]),
+    ("tw", &["idv"]),
+    ("uk", &["ltd", "me", "nhs", "plc", "police", "sch"]),
+    ("ve", &["info", "web"]),
+    ("za", &["law", "nom", "school", "web"]),
+];
+
+/// ¿`segundo.tld` es un sufijo bajo el que se registran dominios?
+fn es_sufijo_publico(segundo: &str, tld: &str) -> bool {
+    tld.len() == 2
+        && (SEGUNDO_NIVEL.contains(&segundo)
+            || SEGUNDO_NIVEL_PAIS
+                .iter()
+                .any(|(pais, propios)| *pais == tld && propios.contains(&segundo)))
+}
+
 /// Dominio registrable (eTLD+1) de un host. IPs y hosts sin punto se devuelven
-/// tal cual. Aproximación ligera: sufijos de 2 niveles conocidos → 3 labels;
-/// resto → últimos 2 labels.
+/// tal cual. Aproximación ligera: bajo un sufijo de país (`gob.ec`) → 3 labels; resto →
+/// últimos 2 labels.
 pub fn etld1(host: &str) -> String {
     if host.parse::<IpAddr>().is_ok() || !host.contains('.') {
         return host.to_string();
@@ -81,7 +118,7 @@ pub fn etld1(host: &str) -> String {
         return labels.join(".");
     }
     let last2 = format!("{}.{}", labels[n - 2], labels[n - 1]);
-    if TWO_LEVEL_SUFFIXES.contains(&last2.as_str()) {
+    if es_sufijo_publico(labels[n - 2], labels[n - 1]) {
         format!("{}.{}", labels[n - 3], last2)
     } else {
         last2
@@ -513,6 +550,38 @@ mod tests {
         assert_eq!(etld1("1.2.3.4"), "1.2.3.4"); // IP intacta
         assert_eq!(etld1("(sin nombre)"), "(sin nombre)"); // sin punto, intacto
         assert_eq!(etld1("localhost"), "localhost");
+    }
+
+    #[test]
+    fn etld1_no_confunde_el_sufijo_de_un_pais_con_un_sitio() {
+        for (host, sitio) in [
+            // Ecuador: antes todo el Estado era un solo host, «gob.ec».
+            ("srienlinea.sri.gob.ec", "sri.gob.ec"),
+            ("www.claro.com.ec", "claro.com.ec"),
+            ("aula.espol.edu.ec", "espol.edu.ec"),
+            ("www.bce.fin.ec", "bce.fin.ec"),
+            ("www.google.com.ec", "google.com.ec"),
+            // Resto de Latinoamérica y otros.
+            ("www.gob.pe", "www.gob.pe"),
+            ("apps.sunat.gob.pe", "sunat.gob.pe"),
+            ("www.bps.gub.uy", "bps.gub.uy"),
+            ("tramites.sat.gob.mx", "sat.gob.mx"),
+            ("esaj.tjsp.jus.br", "tjsp.jus.br"),
+            ("sede.renfe.com.es", "renfe.com.es"),
+            ("www.impots.gouv.fr", "impots.gouv.fr"),
+            ("a.b.or.jp", "b.or.jp"),
+            ("a.b.go.kr", "b.go.kr"),
+            ("a.b.govt.nz", "b.govt.nz"),
+            ("www.nhsbsa.nhs.uk", "nhsbsa.nhs.uk"),
+            // No son sufijos: dominios normales que se les parecen.
+            ("api.id.me", "id.me"),
+            ("abc.go.com", "go.com"),
+            ("pro.example.ec", "example.ec"),
+            ("static.docs.rs", "docs.rs"),
+            ("gob.ec", "gob.ec"),
+        ] {
+            assert_eq!(etld1(host), sitio, "{host}");
+        }
     }
 
     #[test]
