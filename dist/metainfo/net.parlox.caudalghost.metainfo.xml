@@ -35,6 +35,11 @@
     <binary>caudalghost-gui</binary>
   </provides>
   <releases>
+    <release version="0.8.4" date="2026-12-23">
+      <description>
+        <p>Cada tarjeta se ordena por bajada, subida o total, y el gráfico en vivo avanza parejo desde el primer segundo.</p>
+      </description>
+    </release>
     <release version="0.8.3" date="2026-12-23">
       <description>
         <p>Una sola cifra: el total cuenta solo la red física, igual en la terminal y en la app. Los días van en tu hora local y los hosts en vivo muestran su tasa real.</p>

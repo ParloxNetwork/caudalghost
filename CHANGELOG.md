@@ -2,6 +2,17 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es/). Versionado semántico.
 
+## [0.8.4] — 2026-12-23
+
+### GUI (sin cambios en el daemon, la CLI ni la medición)
+
+- **Ordenar cada tarjeta:** en su esquina, `↓ ↑ Σ` ordena por bajada, subida o total; otro clic invierte el sentido. La
+  barra y el porcentaje pasan a ser del dato elegido, y el top 10 se escoge con él: por subida aparece la app que más
+  sube, aunque no estuviera entre las diez primeras por total. Por defecto, como siempre: por total, de mayor a menor.
+- **El gráfico en vivo avanza parejo desde el primer segundo.** Tras arrancar el daemon daba un tirón por segundo hasta
+  completar el minuto. Ahora la ventana mide siempre lo mismo y los datos van entrando por la derecha.
+- **El eje del gráfico parte siempre de cero.** Antes podía empezar en el mínimo y exagerar las diferencias.
+
 ## [0.8.3] — 2026-12-23
 
 ### Una sola cifra
