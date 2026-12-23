@@ -31,7 +31,7 @@ para recibir arreglos (la base de datos se conserva entre actualizaciones).
 - **Sin superficie de red.** Los clientes (CLI/TUI/GUI) hablan por un **socket Unix local** (permisos `0660`
   + ACL POSIX por usuario). No hay puerto TCP ni servidor web.
 - **Solo observa.** Cuenta bytes en el kernel (eBPF); no inspecciona contenido, no bloquea ni modela tráfico.
-- **Datos locales.** El histórico vive en SQLite en tu equipo. Nada sale de la máquina.
+- **Datos locales.** El histórico vive en SQLite en tu equipo. Nada sale de la máquina, y `apt purge` lo borra.
 - **Superficie mínima.** Sandbox de systemd endurecido; la GUI expone solo comandos de **solo lectura** con
   una CSP restrictiva; dependencias con procedencia de crates.io.
 - **Libre y auditable.** AGPL-3.0 (la pieza eBPF, GPL-2.0). Puedes leer, compilar y verificar todo.
@@ -88,7 +88,7 @@ Being pre-1.0, security support targets the **latest released version**. Update 
   open a network socket. No telemetry, nothing phones home.
 - **No network surface** — clients talk over a **local Unix socket** (`0660` + POSIX ACL). No TCP port, no web server.
 - **Watches only** — counts bytes in the kernel (eBPF); no content inspection, no blocking or shaping.
-- **Local data** — history lives in SQLite on your machine. Nothing leaves the box.
+- **Local data** — history lives in SQLite on your machine. Nothing leaves the box, and `apt purge` erases it.
 - **Minimal surface** — hardened systemd sandbox; the GUI exposes only **read-only** commands under a strict CSP;
   dependencies sourced from crates.io.
 - **Free & auditable** — AGPL-3.0 (the eBPF piece, GPL-2.0). You can read, compile and verify everything.
