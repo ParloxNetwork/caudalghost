@@ -36,6 +36,11 @@ export RUSTFLAGS="--remap-path-prefix=$HOME=/home/build ${RUSTFLAGS:-}"
 
 target="${1:-both}"
 
+if [ -n "${CAUDALGHOST_SIN_EBPF:-}" ]; then
+    echo "CAUDALGHOST_SIN_EBPF está definida: el paquete saldría sin atribución por app. Quítala." >&2
+    exit 2
+fi
+
 build_binaries() {
     echo "==> Compilando daemon + CLI (release)"
     cargo build --release -p caudalghostd -p caudalghost
