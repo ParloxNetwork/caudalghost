@@ -91,7 +91,7 @@ impl<'a> Btf<'a> {
             return None;
         }
         let datos = self.datos.get(t.extra..t.extra + 12 * t.campos)?;
-        datos.chunks_exact(12).find_map(|c| {
+        datos.as_chunks::<12>().0.iter().find_map(|c| {
             let v = |i: usize| u32::from_ne_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]);
             let pos = if t.empaquetado {
                 v(8) & 0xff_ffff

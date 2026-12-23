@@ -1,6 +1,6 @@
 [package]
 name = "caudalghost-gui"
-version = "0.8.4"
+version = "0.9.0"
 description = "Monitor de uso de red: qué apps usan tu conexión y con qué hosts hablan. Solo observa, no es firewall."
 authors = ["Parlox Network"]
 edition = "2021"

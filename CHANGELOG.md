@@ -40,13 +40,15 @@ siempre salieron de los contadores de la tarjeta.
 - **Un cambio de hora no borra ni repite nada.** Atrasar el reloj podía eliminar hosts ya guardados, y un año mal puesto,
   el detalle de los últimos meses.
 - **Un solo daemon por base.** Con dos a la vez, todo se contaba doble: el segundo ahora no arranca, y lo dice.
-- **`serie` es más rápida** en equipos con muchos contenedores.
+- **Las consultas largas tardan entre la mitad y la cuarta parte**, y ya no escriben archivos temporales. Se nota en
+  equipos con muchos contenedores.
 - **`hosts` ya no recorta en silencio:** lo que pasa de 500 hosts se suma en «(otros)».
 
 ### Paquete
 
 - `apt purge` borra también las bases apartadas y el candado.
 - La guía de instalación aclara cuándo se ven nombres de host y cuándo IP.
+- Medir por app pide ahora un kernel 6.3 o posterior. Ubuntu 24.04 y Debian 13 lo cumplen.
 
 Protocolo y base de datos sin cambios de formato: se instala como actualización.
 
