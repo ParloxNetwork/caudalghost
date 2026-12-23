@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { withPct, ifaceItems, resetHistory, rangeToken, prettyRangeLabel } from './history-derive';
+import { withPct, restoPct, ifaceItems, resetHistory, rangeToken, prettyRangeLabel } from './history-derive';
 
 test('el porcentaje es sobre todo el rango, no sobre las filas visibles', () => {
   const cien = Array.from({ length: 100 }, (_, i) => ({ name: `app${i}`, rx: 1000, tx: 0 }));
@@ -40,4 +40,12 @@ test('prettyRangeLabel', () => {
   expect(prettyRangeLabel('dia:2026-06-01', RS)).toBe('2026-06-01');
   expect(prettyRangeLabel('rango:2026-06-01:2026-06-05', RS)).toBe('2026-06-01 – 2026-06-05');
   expect(prettyRangeLabel('desconocido', RS)).toBe('desconocido');
+});
+
+test('lo que no cabe en la lista: su parte del total, y nada si no hubo tráfico', () => {
+  const doce = Array.from({ length: 12 }, (_, i) => ({ name: `app${i}`, rx: i < 10 ? 9 : 5, tx: 0 }));
+  const resto = (campo: 'rx' | 'tx', asc: boolean) => Math.round(restoPct(doce, withPct(doce, 10, { campo, asc }), campo));
+  expect(resto('rx', false)).toBe(10); // 10 de 100
+  expect(resto('rx', true)).toBe(18); // de menor a mayor quedan fuera dos de las grandes
+  expect(resto('tx', false)).toBe(0); // nadie subió: decía «100 %»
 });

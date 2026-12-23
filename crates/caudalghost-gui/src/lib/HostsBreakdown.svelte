@@ -2,15 +2,16 @@
   import { history } from '#lib/history.svelte.ts';
   import { live } from '#lib/live.svelte.ts';
   import { formatUnits } from '#lib/format.ts';
-  import { withPct } from '#lib/history-derive.ts';
+  import { withPct, restoPct } from '#lib/history-derive.ts';
   import Orden from '#lib/Orden.svelte';
   import { orden } from '#lib/orden.svelte.ts';
 
   const CAT = ['var(--cg-cat-1)', 'var(--cg-cat-2)', 'var(--cg-cat-3)', 'var(--cg-cat-4)', 'var(--cg-cat-5)'];
   const catColor = (i: number) => (i < CAT.length ? CAT[i] : 'var(--cg-cat-other)');
 
-  const hosts = $derived(withPct(history.hosts.map((h) => ({ name: h.host, rx: h.rx, tx: h.tx })), 10, orden.histHosts));
-  const restoPct = $derived(100 - hosts.reduce((s, h) => s + (h.pct ?? 0), 0));
+  const todos = $derived(history.hosts.map((h) => ({ name: h.host, rx: h.rx, tx: h.tx })));
+  const hosts = $derived(withPct(todos, 10, orden.histHosts));
+  const resto = $derived(restoPct(todos, hosts, orden.histHosts.campo));
 </script>
 
 <section class="panel">
@@ -20,7 +21,7 @@
     {#each hosts as h, i (h.name)}
       <div class="row"><span class="sw" style="background:{catColor(i)}"></span><span class="nm">{h.name}</span><span class="v rx">↓ {formatUnits(h.rx, live.units)}</span><span class="v tx">↑ {formatUnits(h.tx, live.units)}</span><span class="pct">{h.pct?.toFixed(0)}%</span></div>
     {/each}
-    {#if history.hosts.length > hosts.length}<p class="note">+{history.hosts.length - hosts.length} hosts más · {restoPct.toFixed(0)}%</p>{/if}
+    {#if history.hosts.length > hosts.length}<p class="note">+{history.hosts.length - hosts.length} hosts más · {resto.toFixed(0)}%</p>{/if}
     {#if history.hostsAprox}<p class="note">De hace más de 90 días solo queda el total de cada día UTC por host.</p>{/if}
   {:else if !live.ebpf}
     <p class="warn">Sin eBPF no puedo ver con qué hosts se habla. Arranca el daemon con privilegios (sudo).</p>

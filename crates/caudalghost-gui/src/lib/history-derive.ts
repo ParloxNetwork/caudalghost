@@ -1,4 +1,4 @@
-import { ORDEN, ordenar, valor } from './orden';
+import { ORDEN, ordenar, valor, type Campo } from './orden';
 
 export interface SeriePoint { ts: number; rx: number; tx: number; }
 export interface TotalRow { iface: string; rx: number; tx: number; }
@@ -20,6 +20,10 @@ export function withPct(items: Item[], limit = 10, orden = ORDEN) {
     .slice(0, limit)
     .map((r) => ({ ...r, pct: !suma(r) ? null : total > 0 ? (peso(r) / total) * 100 : 0 }));
 }
+
+/** Parte del total (%) que mueven las filas que no caben entre las `visibles`. */
+export const restoPct = (items: Item[], visibles: { pct: number | null }[], campo: Campo): number =>
+  items.some((r) => valor(r, campo) > 0) ? 100 - visibles.reduce((s, r) => s + (r.pct ?? 0), 0) : 0;
 
 /** Interfaces como filas de desglose; el loopback solo con `showAll`. */
 export const ifaceItems = (total: TotalRow[], suman: string[], showAll: boolean): Item[] =>

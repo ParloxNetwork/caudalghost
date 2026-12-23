@@ -2,18 +2,19 @@
   import { history } from '#lib/history.svelte.ts';
   import { live } from '#lib/live.svelte.ts';
   import { formatUnits } from '#lib/format.ts';
-  import { withPct, ifaceItems } from '#lib/history-derive.ts';
+  import { withPct, restoPct, ifaceItems } from '#lib/history-derive.ts';
   import Orden from '#lib/Orden.svelte';
   import { orden } from '#lib/orden.svelte.ts';
 
   const CAT = ['var(--cg-cat-1)', 'var(--cg-cat-2)', 'var(--cg-cat-3)', 'var(--cg-cat-4)', 'var(--cg-cat-5)'];
   const catColor = (i: number) => (i < CAT.length ? CAT[i] : 'var(--cg-cat-other)');
 
-  const apps = $derived(withPct(history.apps.map((a) => ({ name: a.app, rx: a.rx, tx: a.tx })), 10, orden.histApps));
+  const todas = $derived(history.apps.map((a) => ({ name: a.app, rx: a.rx, tx: a.tx })));
+  const apps = $derived(withPct(todas, 10, orden.histApps));
   // Interfaces del histórico: sin recorte (ilimitadas). Apps sí al top 10.
   const ifaces = $derived(withPct(ifaceItems(history.total, history.suman, live.showAll), Infinity, orden.histIfaces));
   // Lo que mueven las apps que no caben en la lista: así los % visibles y este suman 100.
-  const restoPct = $derived(100 - apps.reduce((s, a) => s + (a.pct ?? 0), 0));
+  const resto = $derived(restoPct(todas, apps, orden.histApps.campo));
 </script>
 
 <div class="grid">
@@ -24,7 +25,7 @@
       {#each apps as a, i (a.name)}
         <div class="row"><span class="sw" style="background:{catColor(i)}"></span><span class="nm">{a.name}</span><span class="v rx">↓ {formatUnits(a.rx, live.units)}</span><span class="v tx">↑ {formatUnits(a.tx, live.units)}</span><span class="pct">{a.pct?.toFixed(0)}%</span></div>
       {/each}
-      {#if history.apps.length > apps.length}<p class="note">+{history.apps.length - apps.length} apps más · {restoPct.toFixed(0)}%</p>{/if}
+      {#if history.apps.length > apps.length}<p class="note">+{history.apps.length - apps.length} apps más · {resto.toFixed(0)}%</p>{/if}
     {:else if !live.ebpf}
       <p class="warn">Sin eBPF no puedo ver qué app consume. Arranca el daemon con privilegios (sudo) y volverán a aparecer.</p>
     {:else}

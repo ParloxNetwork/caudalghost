@@ -16,6 +16,7 @@
   let latestTs = 0;
   let arrivalPerf = 0;
   let rafId = 0;
+  let animado = false; // se decide al crear el gráfico: quien mueve la ventana es uno u otro
   const reducedMotion = () =>
     typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -148,7 +149,8 @@
     const h = interactive ? 240 : 220;
     const ro = new ResizeObserver(() => p.setSize({ width: el.clientWidth, height: h }));
     ro.observe(el);
-    if (flow && !reducedMotion()) {
+    animado = flow && !reducedMotion();
+    if (animado) {
       const tick = () => {
         if (plot && latestTs) {
           plot.setScale('x', flowRange(latestTs, (performance.now() - arrivalPerf) / 1000));
@@ -180,7 +182,7 @@
       latestTs = ts[ts.length - 1];
       arrivalPerf = performance.now();
       // Sin animaciones no hay rAF que mueva la ventana: un paso por muestra, mismo ancho.
-      if (reducedMotion()) plot.setScale('x', flowRange(latestTs, 0));
+      if (!animado) plot.setScale('x', flowRange(latestTs, 0));
     }
   });
 </script>
