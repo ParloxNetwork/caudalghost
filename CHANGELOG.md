@@ -2,6 +2,56 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es/). Versionado semántico.
 
+## [0.9.0] — 2026-12-23
+
+### Sensor nuevo: lo que muestra cada app es lo que cruzó la red
+
+El sensor anterior contaba lo que cada programa **pedía** mover, no lo que el sistema llegaba a mover, así que las cifras
+por app y por host podían quedar muy lejos de lo real. El nuevo cuenta cada byte una vez, cuando el kernel confirma que
+lo aceptó o lo entregó. Con envíos de tamaño conocido:
+
+| Caso | Hasta la 0.8.4 | Ahora |
+|---|---|---|
+| App que envía a trozos y reintenta (torrents, copias de seguridad) | subida ×9 | exacta |
+| App que espera a llenar su búfer | bajada ×8 | exacta |
+| App que mira los datos antes de leerlos | bajada ×3 | exacta |
+| Envíos UDP por IPv6 (HTTP/3, videollamadas) | no se contaban | exactos |
+| UDP sin conexión | host «(sin nombre)» | su nombre o su IP |
+
+- **El tráfico interno ya no cuenta en apps ni en hosts:** lo que un programa habla consigo mismo, con otro del mismo
+  equipo o con un contenedor o una máquina virtual local no pasa por ninguna tarjeta. Antes contaba, y dos veces. Los
+  túneles (VPN) sí cuentan.
+- **Un host no cambia de nombre a mitad de una descarga.** Varias webs comparten IP, y bastaba con que otra app abriera
+  otra de ellas. Tampoco se pierde el nombre en conexiones de más de diez minutos.
+- **Los nombres de host vuelven solos** si systemd-resolved se reinicia, por ejemplo al actualizar el sistema. Antes se
+  veían IP hasta reiniciar CaudalGhost.
+- **Los programas que duran un instante** salen con su nombre en vez de «(desconocido)», y lo que mueve el propio kernel
+  (un disco de red), junto en «(kernel)».
+
+El histórico anterior se conserva tal cual, con las cifras por app de entonces. Los totales por interfaz no cambian:
+siempre salieron de los contadores de la tarjeta.
+
+### Histórico
+
+- **El minuto en curso ya cuenta** en `total`, `top`, `hosts`, `serie` y la GUI.
+- **Si la base falla, no se deja de medir.** Con el disco lleno o la base ocupada, el daemon se caía y perdía el minuto.
+  Ahora guarda en memoria hasta dos horas, las consultas lo ven igual y se pone al día solo. Si la base se daña con el
+  daemon en marcha, la aparta con la fecha en el nombre y sigue en otra.
+- **Un cambio de hora no borra ni repite nada.** Atrasar el reloj podía eliminar hosts ya guardados, y un año mal puesto,
+  el detalle de los últimos meses.
+- **Un solo daemon por base.** Con dos a la vez, todo se contaba doble: el segundo ahora no arranca, y lo dice.
+- **Las consultas largas tardan entre la mitad y la cuarta parte**, y ya no escriben archivos temporales. Se nota en
+  equipos con muchos contenedores.
+- **`hosts` ya no recorta en silencio:** lo que pasa de 500 hosts se suma en «(otros)».
+
+### Paquete
+
+- `apt purge` borra también las bases apartadas y el candado.
+- La guía de instalación aclara cuándo se ven nombres de host y cuándo IP.
+- Medir por app pide ahora un kernel 6.3 o posterior. Ubuntu 24.04 y Debian 13 lo cumplen.
+
+Protocolo y base de datos sin cambios de formato: se instala como actualización.
+
 ## [0.8.4] — 2026-12-23
 
 ### GUI (sin cambios en el daemon, la CLI ni la medición)

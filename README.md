@@ -70,6 +70,16 @@ El total es lo que cruza tus **interfaces físicas** (Ethernet, Wi-Fi, módem). 
 y Docker se listan aparte: sus bytes ya pasan por la física, y sumarlos los contaría dos veces. El
 mismo rango da la misma cifra en la CLI, la TUI y la GUI.
 
+### 🎯 Qué mide cada app
+
+Los bytes que el programa **envió y recibió de verdad** por TCP y UDP, contados una vez, cuando el
+kernel confirma que los movió. Lo que no sale del equipo (loopback, contenedores y máquinas
+virtuales locales) no cuenta.
+
+La suma de las apps no tiene por qué dar el total: la tarjeta cuenta además las cabeceras, las
+retransmisiones y lo que no es TCP ni UDP. Y con una VPN que corre como programa (OpenVPN,
+Tailscale), el mismo tráfico aparece en la app y en la VPN.
+
 ### 🛡️ Privacidad y seguridad
 
 - **Solo observa** — mide bytes, no inspecciona contenido ni bloquea nada (no es un firewall).
@@ -130,6 +140,16 @@ The first public download is on its way. Until then, build the packages from sou
 The total is what crosses your **physical interfaces** (Ethernet, Wi-Fi, modem). VPNs, bridges and
 Docker are listed separately: their bytes already go through a physical one, so adding them would
 count them twice. The same range gives the same figure in the CLI, the TUI and the GUI.
+
+### 🎯 What each app counts
+
+The bytes the program **really sent and received** over TCP and UDP, counted once, when the kernel
+confirms it moved them. Whatever stays inside the machine (loopback, local containers and virtual
+machines) does not count.
+
+The apps do not have to add up to the total: the network card also counts headers, retransmissions
+and anything that is not TCP or UDP. And with a VPN that runs as a program (OpenVPN, Tailscale),
+the same traffic shows up under both the app and the VPN.
 
 ### 🛡️ Privacy & security
 

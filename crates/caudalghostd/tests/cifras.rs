@@ -5,9 +5,12 @@
 
 use caudalghost_core::iface::Clase;
 use caudalghost_core::proto::Bucket;
+use caudalghostd::consulta::Foto;
+use caudalghostd::pendiente::Minuto;
 use caudalghostd::{rollup, storage};
 use rusqlite::Connection;
 use std::path::Path;
+use std::sync::Arc;
 
 const HORA: i64 = 3_600;
 const DIA: i64 = 86_400;
@@ -67,13 +70,23 @@ fn suma_real(v: &Verdad, a: i64, b: i64) -> (u64, u64) {
         .fold((0, 0), |(r, t), (_, _, rx, tx)| (r + rx, t + tx))
 }
 
+fn guardar(conn: &Connection, minuto: Minuto, clases: &[(&str, Clase)]) {
+    let clases = clases.iter().map(|(i, c)| (i.to_string(), *c)).collect();
+    storage::preparar(conn, &[Arc::new(minuto)], &clases)
+        .unwrap()
+        .commit()
+        .unwrap();
+}
+
 fn total(conn: &Connection, a: i64, b: i64) -> (u64, u64) {
-    let filas = storage::query_total(conn, a, b, NOW).unwrap();
+    let filas = Foto::sola(conn).total(a, b, NOW).unwrap();
     storage::leer_clases(conn).unwrap().total(&filas)
 }
 
 fn serie(conn: &Connection, a: i64, b: i64, cubo: Bucket) -> (u64, u64) {
-    storage::query_series(conn, a, b, cubo, NOW)
+    let clases = storage::leer_clases(conn).unwrap();
+    Foto::sola(conn)
+        .serie(a, b, cubo, &clases, NOW)
         .unwrap()
         .iter()
         .fold((0, 0), |(r, t), p| (r + p.rx, t + p.tx))
@@ -137,20 +150,22 @@ fn el_histograma_de_un_dia_viejo_de_hosts_es_de_ese_dia() {
     let hoy = NOW / DIA * DIA;
     for d in 1..=120 {
         let mediodia_local = hoy - d * DIA + 17 * HORA; // 12:00 en Ecuador
-        storage::insert_minute_app_remote(
-            &conn,
-            mediodia_local,
-            &[("app".into(), format!("dia-{d}.example"), 100 + d as u64, 1)],
-        )
-        .unwrap();
+        let host = ("app".into(), format!("dia-{d}.example"), 100 + d as u64, 1);
+        let minuto = Minuto {
+            ts: mediodia_local,
+            hosts: vec![host],
+            ..Default::default()
+        };
+        guardar(&conn, minuto, &[]);
     }
     rollup::maintain(&conn, NOW).unwrap();
     for d in [2, 30, 89, 95, 110, 119] {
         let ini = hoy - d * DIA + 5 * HORA;
-        let filas = storage::query_top_remotes(&conn, ini, ini + DIA, None, NOW).unwrap();
+        let filas = Foto::sola(&conn).hosts(ini, ini + DIA, None, NOW).unwrap();
+        let filas: Vec<_> = filas.iter().map(|f| (f.host.clone(), f.rx)).collect();
         assert_eq!(
             filas,
-            [(format!("dia-{d}.example"), 100 + d as u64, 1)],
+            [(format!("dia-{d}.example"), 100 + d as u64)],
             "hosts de hace {d} días"
         );
     }
@@ -160,18 +175,17 @@ fn el_histograma_de_un_dia_viejo_de_hosts_es_de_ese_dia() {
 fn la_clase_guardada_manda_sobre_el_nombre() {
     let conn = storage::open(Path::new(":memory:")).unwrap();
     // `lan0` es una tarjeta renombrada; `eth0`, el veth de un contenedor.
-    storage::guardar_clase(&conn, "lan0", Clase::Fisica).unwrap();
-    storage::guardar_clase(&conn, "eth0", Clase::Virtual).unwrap();
-    storage::insert_minute(
-        &conn,
-        NOW - 600,
-        &[("lan0".into(), 10, 1), ("eth0".into(), 500, 50)],
-    )
-    .unwrap();
+    let minuto = Minuto {
+        ts: NOW - 600,
+        ifaces: vec![("lan0".into(), 10, 1), ("eth0".into(), 500, 50)],
+        ..Default::default()
+    };
+    let clases = [("lan0", Clase::Fisica), ("eth0", Clase::Virtual)];
+    guardar(&conn, minuto, &clases);
     assert_eq!(total(&conn, NOW - HORA, NOW), (10, 1));
     assert_eq!(serie(&conn, NOW - HORA, NOW, Bucket::Hour), (10, 1));
     // Si cambia de clase, se actualiza en vez de duplicarse.
-    storage::guardar_clase(&conn, "eth0", Clase::Fisica).unwrap();
+    guardar(&conn, Minuto::default(), &[("eth0", Clase::Fisica)]);
     assert_eq!(
         storage::leer_clases(&conn).unwrap().de("eth0"),
         Clase::Fisica
@@ -185,11 +199,11 @@ fn una_base_anterior_a_las_clases_sigue_abriendo() {
     let ruta = dir.path().join("vieja.db");
     let conn = storage::open(&ruta).unwrap();
     conn.execute_batch("DROP TABLE iface_clase;").unwrap(); // como la dejaba la 0.8.2
-    storage::insert_minute(
-        &conn,
-        NOW - 600,
-        &[("wlp2s0".into(), 10, 1), ("lo".into(), 9, 9)],
-    )
+    conn.execute_batch(&format!(
+        "INSERT INTO minute_iface VALUES ({ts}, 'wlp2s0', 10, 1);
+         INSERT INTO minute_iface VALUES ({ts}, 'lo', 9, 9);",
+        ts = NOW - 600
+    ))
     .unwrap();
     drop(conn);
     let conn = storage::open(&ruta).unwrap();

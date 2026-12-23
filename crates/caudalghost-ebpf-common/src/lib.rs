@@ -1,5 +1,10 @@
 #![no_std]
 
+/// Flujos (proceso + remoto) que caben en cada uno de los dos mapas entre lecturas.
+pub const MAX_FLUJOS: u32 = 32_768;
+/// Procesos cuyo nombre se recuerda, por si terminan antes de poder buscarlos en /proc.
+pub const MAX_NOMBRES: u32 = 4_096;
+
 /// Contadores de tráfico por proceso — valor del mapa eBPF.
 /// repr(C): el layout debe coincidir exactamente entre kernel y userspace.
 #[repr(C)]

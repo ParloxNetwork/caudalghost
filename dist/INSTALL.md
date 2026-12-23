@@ -49,6 +49,10 @@ Es el único paso con privilegios. El paquete crea el usuario de sistema `caudal
 instala y arranca el servicio, y añade la regla de polkit que permite ver nombres de host
 en vez de IPs. Una versión nueva se instala igual, encima, y conserva el histórico.
 
+Los nombres de host salen de systemd-resolved. Hacen falta Ubuntu 26.04 o Debian 13, y tener
+`systemd-resolved` y `polkitd` instalados. En Ubuntu 24.04 el sistema no permite leerlos sin ser
+root, así que se ven las IP; el resto funciona igual.
+
 ## 3. Quién puede consultar
 
 - **Escritorio:** cualquier usuario con la sesión iniciada, sin volver a entrar ni usar sudo.
@@ -61,7 +65,7 @@ en vez de IPs. Una versión nueva se instala igual, encima, y conserva el histó
 ```bash
 systemctl status caudalghostd        # activo, como usuario caudalghost
 caudalghost ping                     # responde, sin sudo; debe decir «eBPF: activo»
-caudalghost hosts 5m                 # nombres, no solo IPs
+caudalghost hosts 5m                 # nombres de host (o IP, según el punto 2)
 ```
 
 ## Desinstalar

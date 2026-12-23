@@ -8,7 +8,8 @@ set -e
 if [ "$1" = "purge" ] && [ ! -e /usr/sbin/caudalghostd ]; then
     # Archivo por archivo: si alguien guardó algo más ahí (una copia), no es nuestro.
     rm -f /var/lib/caudalghost/caudal.db /var/lib/caudalghost/caudal.db-wal \
-          /var/lib/caudalghost/caudal.db-shm /var/lib/caudalghost/caudal.db.corrupt
+          /var/lib/caudalghost/caudal.db-shm /var/lib/caudalghost/caudal.db.lock \
+          /var/lib/caudalghost/caudal.db.corrupt*
     rmdir /var/lib/caudalghost 2>/dev/null || true
 fi
 

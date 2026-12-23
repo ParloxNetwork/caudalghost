@@ -1,85 +1,229 @@
-use crate::resolve::HostResolver;
-use aya::maps::{MapData, PerCpuHashMap};
-use aya::programs::KProbe;
-use caudalghost_core::types::{AppDelta, AppRemoteDelta};
+use crate::btf::Btf;
+use crate::interno::Interno;
+use anyhow::Context as _;
+use aya::maps::{Array, HashMap as MapaBpf, MapData, MapError};
+use aya::programs::{BtfTracePoint, FEntry, FExit};
+use caudalghost_core::types::AppRemoteDelta;
 use caudalghost_ebpf_common::{FlowKey, TrafficVal};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-const PROBES: [&str; 4] = [
-    "tcp_sendmsg",
-    "tcp_cleanup_rbuf",
-    "udp_sendmsg",
-    "skb_consume_udp",
+/// Cómo se engancha un programa: en un punto de observación del kernel, o a la entrada o a la
+/// vuelta de una función.
+#[derive(Clone, Copy)]
+enum Punto {
+    Traza,
+    Entrada,
+    Vuelta,
+}
+
+/// Programas del sensor: (nombre en el objeto BPF, punto del kernel, cómo, ¿imprescindible?).
+/// Sin los otros se mide igual, pero falta un dato: se avisa.
+///
+/// El orden importa: cada `_bis` va detrás de su primera copia (ver el objeto BPF).
+const PROGRAMAS: [(&str, &str, Punto, bool); 8] = [
+    ("destino_udp4", "udp_sendmsg", Punto::Entrada, false),
+    ("destino_udp6", "udpv6_sendmsg", Punto::Entrada, false),
+    ("origen_udp", "skb_consume_udp", Punto::Entrada, false),
+    ("enviado", "sock_send_length", Punto::Traza, true),
+    ("enviado_bis", "sock_send_length", Punto::Traza, true),
+    ("recibido", "sock_recv_length", Punto::Traza, true),
+    ("recibido_bis", "sock_recv_length", Punto::Traza, true),
+    ("lectura_splice", "tcp_splice_read", Punto::Vuelta, false),
 ];
 
-/// Motor eBPF: mantiene vivos los programas y drena el mapa de tráfico.
+/// Posiciones que el sensor necesita del kernel: (global del objeto BPF, estructura, campo).
+const POSICIONES: [(&str, &str, &str); 9] = [
+    ("SOCKET_SK", "socket", "sk"),
+    ("SK_PROTOCOLO", "sock", "sk_protocol"),
+    ("SK_FAMILIA", "sock_common", "skc_family"),
+    ("SK_DADDR", "sock_common", "skc_daddr"),
+    ("SK_V6_DADDR", "sock_common", "skc_v6_daddr"),
+    ("MSG_NOMBRE", "msghdr", "msg_name"),
+    ("SKB_LARGO", "sk_buff", "len"),
+    ("SKB_CABEZA", "sk_buff", "head"),
+    ("SKB_RED", "sk_buff", "network_header"),
+];
+
+/// Clave de los bytes que no cupieron en el mapa: se sabe cuántos son, no de quién. Ningún
+/// proceso tiene ese número, así que salen como «(desconocido)».
+pub const SIN_SITIO: FlowKey = FlowKey {
+    tgid: u32::MAX,
+    addr: [0; 16],
+    family: 0,
+    _pad: [0; 3],
+};
+
+type Mapa = MapaBpf<MapData, FlowKey, TrafficVal>;
+
+/// Motor eBPF: mantiene vivos los programas y recoge lo que cuentan.
 pub struct EbpfEngine {
-    // se conserva para que los programas sigan attacheados
+    // se conserva para que los programas sigan enganchados
     _ebpf: aya::Ebpf,
-    traffic: PerCpuHashMap<MapData, FlowKey, TrafficVal>,
+    /// Los dos mapas que se turnan (ver el objeto BPF).
+    mapas: [Mapa; 2],
+    activo: Array<MapData, u32>,
+    /// Cuál se está escribiendo.
+    turno: usize,
+    /// Bytes que no cupieron en los mapas: total desde el arranque y lo ya contado de él.
+    sin_sitio: Array<MapData, TrafficVal>,
+    sin_sitio_contado: TrafficVal,
+    nombres: MapaBpf<MapData, u32, [u8; 16]>,
+    /// Lo ya contado de claves que no se pudieron borrar: se resta la próxima vez.
+    residuos: [HashMap<FlowKey, TrafficVal>; 2],
 }
 
 impl EbpfEngine {
-    /// Carga el objeto BPF embebido y attachea las 4 kprobes.
-    /// Falla sin privilegios (CAP_BPF+CAP_PERFMON) — el llamador degrada honesto.
+    /// Carga el objeto BPF embebido y engancha sus programas. Falla sin privilegios
+    /// (CAP_BPF+CAP_PERFMON) o sin BTF — el llamador degrada honesto.
     pub fn load() -> anyhow::Result<Self> {
-        let mut ebpf = aya::Ebpf::load(aya::include_bytes_aligned!(concat!(
+        let btf = std::fs::read("/sys/kernel/btf/vmlinux").context("no pude leer el BTF")?;
+        let btf = Btf::leer(&btf)?;
+        let posiciones = POSICIONES
+            .iter()
+            .map(|(global, estructura, campo)| Ok((*global, btf.posicion(estructura, campo)?)))
+            .collect::<anyhow::Result<Vec<(&str, u32)>>>()?;
+        let mut cargador = aya::EbpfLoader::new();
+        for (global, pos) in &posiciones {
+            cargador.set_global(global, pos, true);
+        }
+        let mut ebpf = cargador.load(aya::include_bytes_aligned!(concat!(
             env!("OUT_DIR"),
             "/bpf"
         )))?;
-        for name in PROBES {
-            let prog: &mut KProbe = ebpf
-                .program_mut(name)
-                .ok_or_else(|| anyhow::anyhow!("programa {name} no encontrado en el objeto"))?
-                .try_into()?;
-            prog.load()?;
-            prog.attach(name, 0)?;
+        let btf = aya::Btf::from_sys_fs()?;
+        for (nombre, funcion, punto, imprescindible) in PROGRAMAS {
+            let r = enganchar(&mut ebpf, &btf, nombre, funcion, punto)
+                .with_context(|| format!("no pude enganchar {funcion}"));
+            match r {
+                Err(e) if imprescindible => return Err(e),
+                Err(e) => eprintln!("caudalghostd: aviso — {e:#}; se mide sin ese dato"),
+                Ok(()) => {}
+            }
         }
-        let traffic = PerCpuHashMap::try_from(
-            ebpf.take_map("TRAFFIC")
-                .ok_or_else(|| anyhow::anyhow!("mapa TRAFFIC no encontrado"))?,
-        )?;
+        let mut tomar = |nombre: &str| {
+            ebpf.take_map(nombre)
+                .with_context(|| format!("mapa {nombre} no encontrado"))
+        };
+        let mapas = [
+            MapaBpf::try_from(tomar("TRAFICO_A")?)?,
+            MapaBpf::try_from(tomar("TRAFICO_B")?)?,
+        ];
+        let activo = Array::try_from(tomar("ACTIVO")?)?;
+        let sin_sitio = Array::try_from(tomar("SIN_SITIO")?)?;
+        let nombres = MapaBpf::try_from(tomar("NOMBRES")?)?;
         Ok(Self {
             _ebpf: ebpf,
-            traffic,
+            mapas,
+            activo,
+            turno: 0,
+            sin_sitio,
+            sin_sitio_contado: TrafficVal::default(),
+            nombres,
+            residuos: Default::default(),
         })
     }
 
-    /// Lee y vacía el mapa: suma los valores per-CPU de cada clave y la borra.
-    /// (Los bytes que lleguen entre lectura y borrado se pierden: ínfimo, aceptado.)
+    /// Manda los próximos bytes al otro mapa. Hay que llamarla antes de `drain`, con al
+    /// menos un tick de por medio: así, cuando se lee, ya nadie escribe en él.
+    pub fn cambiar_turno(&mut self) -> anyhow::Result<()> {
+        let nuevo = 1 - self.turno;
+        self.activo.set(0, nuevo as u32, 0)?;
+        self.turno = nuevo;
+        Ok(())
+    }
+
+    /// Lee y vacía el mapa que NO está en uso. Lo que no cupo en él sale con la clave
+    /// `SIN_SITIO`.
     pub fn drain(&mut self) -> anyhow::Result<Vec<(FlowKey, TrafficVal)>> {
-        let keys: Vec<FlowKey> = self.traffic.keys().collect::<Result<_, _>>()?;
-        let mut out = Vec::with_capacity(keys.len());
-        for k in keys {
-            if let Ok(percpu) = self.traffic.get(&k, 0) {
-                let mut total = TrafficVal::default();
-                for v in percpu.iter() {
-                    total.rx += v.rx;
-                    total.tx += v.tx;
+        let quieto = 1 - self.turno;
+        let mapa = &mut self.mapas[quieto];
+        let claves: Vec<FlowKey> = mapa.keys().collect::<Result<_, _>>()?;
+        let mut residuo = std::mem::take(&mut self.residuos[quieto]);
+        let mut salida = Vec::with_capacity(claves.len());
+        for k in claves {
+            let total = match mapa.get(&k, 0) {
+                Ok(v) => v,
+                Err(MapError::KeyNotFound) => continue,
+                Err(e) => {
+                    eprintln!("caudalghostd: no pude leer un flujo del sensor: {e}");
+                    // Sigue en el mapa: se leerá en su próximo turno, restando lo mismo.
+                    if let Some(ya) = residuo.remove(&k) {
+                        self.residuos[quieto].insert(k, ya);
+                    }
+                    continue;
                 }
-                out.push((k, total));
+            };
+            let ya = residuo.remove(&k).unwrap_or_default();
+            salida.push((k, restar(total, ya)));
+            if mapa.remove(&k).is_err() {
+                self.residuos[quieto].insert(k, total);
             }
-            let _ = self.traffic.remove(&k);
         }
-        Ok(out)
+        if let Ok(total) = self.sin_sitio.get(&0, 0) {
+            let nuevo = restar(total, self.sin_sitio_contado);
+            if nuevo.rx + nuevo.tx > 0 {
+                self.sin_sitio_contado = total;
+                salida.push((SIN_SITIO, nuevo));
+            }
+        }
+        Ok(salida)
+    }
+
+    /// Todo lo que quede, al apagar.
+    pub fn vaciar(&mut self) -> anyhow::Result<Vec<(FlowKey, TrafficVal)>> {
+        let mut todo = self.drain()?;
+        self.cambiar_turno()?;
+        // Lo que tarda en terminar quien ya había elegido el mapa anterior.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        todo.extend(self.drain()?);
+        Ok(todo)
+    }
+
+    /// Nombre con el que el kernel vio a un proceso, aunque ya haya terminado.
+    pub fn nombre(&self, tgid: u32) -> Option<String> {
+        let b = self.nombres.get(&tgid, 0).ok()?;
+        let fin = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+        Some(String::from_utf8_lossy(&b[..fin]).into_owned()).filter(|s| !s.is_empty())
     }
 }
 
-/// Colapsa los contadores por-tgid en deltas por-app (función pura, testeable).
-pub fn aggregate_by_app(
-    drained: &[(FlowKey, TrafficVal)],
-    resolve: &mut impl FnMut(u32) -> String,
-) -> Vec<AppDelta> {
-    let mut acc: HashMap<String, (u64, u64)> = HashMap::new();
-    for (k, v) in drained {
-        let e = acc.entry(resolve(k.tgid)).or_default();
-        e.0 += v.rx;
-        e.1 += v.tx;
+fn enganchar(
+    ebpf: &mut aya::Ebpf,
+    btf: &aya::Btf,
+    nombre: &str,
+    funcion: &str,
+    punto: Punto,
+) -> anyhow::Result<()> {
+    let prog = ebpf
+        .program_mut(nombre)
+        .with_context(|| format!("programa {nombre} no encontrado en el objeto"))?;
+    match punto {
+        Punto::Traza => {
+            let p: &mut BtfTracePoint = prog.try_into()?;
+            p.load(funcion, btf)?;
+            p.attach()?;
+        }
+        Punto::Entrada => {
+            let p: &mut FEntry = prog.try_into()?;
+            p.load(funcion, btf)?;
+            p.attach()?;
+        }
+        Punto::Vuelta => {
+            let p: &mut FExit = prog.try_into()?;
+            p.load(funcion, btf)?;
+            p.attach()?;
+        }
     }
-    acc.into_iter()
-        .map(|(app, (rx, tx))| AppDelta { app, rx, tx })
-        .collect()
+    Ok(())
+}
+
+/// `total` menos lo que ya se contó.
+fn restar(total: TrafficVal, ya: TrafficVal) -> TrafficVal {
+    TrafficVal {
+        rx: total.rx.saturating_sub(ya.rx),
+        tx: total.tx.saturating_sub(ya.tx),
+    }
 }
 
 /// IP del remoto de una clave, si se capturó una dirección válida (no comodín).
@@ -98,7 +242,8 @@ pub fn flow_ip(k: &FlowKey) -> Option<IpAddr> {
             if ip.is_unspecified() {
                 None
             } else {
-                Some(IpAddr::V6(ip))
+                // `::ffff:1.2.3.4` es 1.2.3.4: un socket IPv6 que habla con una IPv4.
+                Some(ip.to_canonical())
             }
         }
         _ => None,
@@ -114,11 +259,14 @@ pub fn flow_host_label(k: &FlowKey) -> String {
     }
 }
 
-/// Etiqueta del remoto usando el resolver; si no hay nombre, cae a la IP cruda.
-pub fn host_label_with(k: &FlowKey, resolver: &dyn HostResolver) -> String {
-    flow_ip(k)
-        .and_then(|ip| resolver.lookup(ip))
-        .unwrap_or_else(|| flow_host_label(k))
+/// ¿El otro extremo de este flujo es este mismo equipo?
+pub fn es_interno(k: &FlowKey, interno: &Interno) -> bool {
+    match flow_ip(k) {
+        Some(ip) => interno.contiene(ip),
+        // Enviar a `0.0.0.0` es hablar con uno mismo. Familia 0: no se sabe con quién era, y
+        // ante la duda no se esconde.
+        None => k.family != 0,
+    }
 }
 
 /// Colapsa los flujos por-(tgid,ip) en deltas por (app, host). Función pura.
@@ -208,60 +356,19 @@ mod tests {
     }
 
     #[test]
-    fn host_label_with_usa_resolver_y_cae_a_ip() {
-        use crate::resolve::HostResolver;
-        struct FakeResolver;
-        impl HostResolver for FakeResolver {
-            fn lookup(&self, ip: std::net::IpAddr) -> Option<String> {
-                if ip.to_string() == "1.2.3.4" {
-                    Some("ejemplo.com".into())
-                } else {
-                    None
-                }
-            }
-        }
-        let conocido = k4(1, [1, 2, 3, 4]);
-        let desconocido = k4(1, [9, 9, 9, 9]);
-        assert_eq!(host_label_with(&conocido, &FakeResolver), "ejemplo.com");
-        assert_eq!(host_label_with(&desconocido, &FakeResolver), "9.9.9.9"); // cae a IP cruda
-        let sin = FlowKey {
-            tgid: 1,
-            addr: [0; 16],
-            family: 0,
-            _pad: [0; 3],
-        };
-        assert_eq!(host_label_with(&sin, &FakeResolver), "(sin nombre)");
-    }
-
-    #[test]
-    fn agrega_tgids_de_la_misma_app() {
-        let f = |tgid: u32| FlowKey {
-            tgid,
-            addr: [0; 16],
-            family: 0,
-            _pad: [0; 3],
-        };
-        let drained = vec![
-            (f(100), TrafficVal { rx: 10, tx: 1 }),
-            (f(101), TrafficVal { rx: 20, tx: 2 }), // otro proceso de firefox
-            (f(200), TrafficVal { rx: 5, tx: 5 }),
-        ];
-        let mut resolver = |tgid: u32| -> String {
-            match tgid {
-                100 | 101 => "firefox".into(),
-                _ => "curl".into(),
-            }
-        };
-        let mut apps = aggregate_by_app(&drained, &mut resolver);
-        apps.sort_by(|a, b| a.app.cmp(&b.app));
-        assert_eq!(apps.len(), 2);
-        assert_eq!(
-            (apps[0].app.as_str(), apps[0].rx, apps[0].tx),
-            ("curl", 5, 5)
-        );
-        assert_eq!(
-            (apps[1].app.as_str(), apps[1].rx, apps[1].tx),
-            ("firefox", 30, 3)
-        );
+    fn hablar_con_uno_mismo_es_interno() {
+        let interno = Interno::default();
+        assert!(es_interno(&k4(1, [127, 0, 0, 1]), &interno));
+        assert!(es_interno(&k4(1, [0, 0, 0, 0]), &interno));
+        assert!(!es_interno(&k4(1, [1, 1, 1, 1]), &interno));
+        // IPv4 dentro de un socket IPv6.
+        let mut mapeada = k4(1, [0; 4]);
+        mapeada.family = 6;
+        mapeada.addr[10..].copy_from_slice(&[0xff, 0xff, 127, 0, 0, 1]);
+        assert!(es_interno(&mapeada, &interno));
+        // Sin dato no se esconde: se cuenta como red.
+        let mut sin_dato = k4(1, [0; 4]);
+        sin_dato.family = 0;
+        assert!(!es_interno(&sin_dato, &interno));
     }
 }

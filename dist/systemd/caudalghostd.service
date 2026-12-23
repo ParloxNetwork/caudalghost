@@ -48,10 +48,11 @@ SystemCallFilter=@system-service bpf perf_event_open
 SystemCallArchitectures=native
 SystemCallErrorNumber=EPERM
 
-# Familias de sockets: AF_UNIX (API local) + AF_NETLINK (aya/libbpf). Nada más.
+# Familias de sockets: AF_UNIX (API local) + AF_NETLINK (cargar eBPF y conocer las
+# direcciones propias). Nada más.
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 
-# Endurecimiento (verificado compatible con eBPF kprobe).
+# Endurecimiento (verificado compatible con el sensor eBPF).
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -71,7 +72,7 @@ ProtectHostname=yes
 RemoveIPC=yes
 PrivateDevices=yes
 
-# NO poner (rompen eBPF kprobe): MemoryDenyWriteExecute=yes (W^X mata el JIT),
+# NO poner (rompen el sensor eBPF): MemoryDenyWriteExecute=yes (W^X mata el JIT),
 # PrivateUsers=yes / user-namespacing (tracing BPF no carga en userns),
 # DynamicUser=yes (persistencia DB + socket entre usuarios),
 # CapabilityBoundingSet vacío, SystemCallFilter=~@privileged/~@resources.

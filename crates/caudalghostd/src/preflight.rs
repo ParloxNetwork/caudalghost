@@ -11,9 +11,10 @@ pub fn parse_kernel_version(uname_release: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// ¿El kernel separa CAP_BPF/CAP_PERFMON de CAP_SYS_ADMIN? (≥ 5.8)
-pub fn kernel_has_split_caps(major: u32, minor: u32) -> bool {
-    (major, minor) >= (5, 8)
+/// ¿Tiene el kernel los puntos donde se mide el tráfico de cada app? (`sock_send_length` y
+/// `sock_recv_length`, desde 6.3)
+pub fn kernel_mide_por_app(major: u32, minor: u32) -> bool {
+    (major, minor) >= (6, 3)
 }
 
 /// ¿Existe la ruta? (para BTF `/sys/kernel/btf/vmlinux` y systemd `/run/systemd/system`).
@@ -25,9 +26,9 @@ pub fn path_present(p: &Path) -> bool {
 pub fn preflight_warnings(kernel: Option<(u32, u32)>, btf: bool, systemd: bool) -> Vec<String> {
     let mut w = Vec::new();
     match kernel {
-        Some((maj, min)) if !kernel_has_split_caps(maj, min) => w.push(format!(
-            "kernel {maj}.{min} < 5.8: sin CAP_BPF/CAP_PERFMON separadas; \
-             la atribución por app puede exigir más privilegio."
+        Some((maj, min)) if !kernel_mide_por_app(maj, min) => w.push(format!(
+            "kernel {maj}.{min} < 6.3: no ofrece dónde medir el tráfico de cada app; \
+             solo habrá totales por interfaz."
         )),
         None => w.push("no pude leer la versión del kernel.".to_string()),
         _ => {}
@@ -62,11 +63,11 @@ mod tests {
     }
 
     #[test]
-    fn split_caps_desde_5_8() {
-        assert!(kernel_has_split_caps(7, 0));
-        assert!(kernel_has_split_caps(5, 8));
-        assert!(!kernel_has_split_caps(5, 7));
-        assert!(!kernel_has_split_caps(4, 19));
+    fn se_mide_por_app_desde_6_3() {
+        assert!(kernel_mide_por_app(7, 0));
+        assert!(kernel_mide_por_app(6, 3));
+        assert!(!kernel_mide_por_app(6, 2));
+        assert!(!kernel_mide_por_app(5, 15));
     }
 
     #[test]
@@ -80,9 +81,9 @@ mod tests {
 
     #[test]
     fn warnings_kernel_viejo_y_sin_btf() {
-        let w = preflight_warnings(Some((5, 7)), false, true);
+        let w = preflight_warnings(Some((6, 2)), false, true);
         assert_eq!(w.len(), 2);
-        assert!(w[0].contains("5.7"));
+        assert!(w[0].contains("6.2"));
         assert!(w[1].contains("BTF"));
         assert!(preflight_warnings(Some((7, 0)), true, true).is_empty());
         assert!(preflight_warnings(None, true, false).len() == 2);

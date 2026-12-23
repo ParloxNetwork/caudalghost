@@ -1,11 +1,12 @@
+use crate::consulta::con_foto;
 use crate::live::LiveRing;
-use crate::storage;
-use caudalghost_core::proto::{RemoteRow, Request, Response};
+use crate::pendiente::{candado, Pendiente};
+use caudalghost_core::proto::{Request, Response};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Tope de bytes por línea de petición. Cualquier petición legítima es < 1 KiB;
@@ -18,14 +19,85 @@ const MAX_CONNS: usize = 128;
 /// Timeout de lectura/escritura por conexión: cierra a quien conecta y no habla
 /// (libera el slot; corta un slow-loris local que ocuparía un hilo para siempre).
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Consultas del histórico a la vez; las demás esperan su turno. Una de hosts de un rango
+/// enorme ocupa varios MB, y la unit limita la memoria del daemon.
+const MAX_CONSULTAS: usize = 4;
+
+/// Reparte un número fijo de turnos entre los hilos que llegan.
+struct Turnos {
+    libres: Mutex<usize>,
+    aviso: Condvar,
+}
+
+/// Un turno: se devuelve al soltarlo.
+struct Turno<'a>(&'a Turnos);
+
+impl Turnos {
+    const fn new(n: usize) -> Self {
+        Self {
+            libres: Mutex::new(n),
+            aviso: Condvar::new(),
+        }
+    }
+
+    fn esperar(&self) -> Turno<'_> {
+        let mut libres = candado(&self.libres);
+        while *libres == 0 {
+            libres = self.aviso.wait(libres).unwrap_or_else(|e| e.into_inner());
+        }
+        *libres -= 1;
+        Turno(self)
+    }
+}
+
+impl Drop for Turno<'_> {
+    fn drop(&mut self) {
+        *candado(&self.0.libres) += 1;
+        self.0.aviso.notify_one();
+    }
+}
+
+static CONSULTAS: Turnos = Turnos::new(MAX_CONSULTAS);
+
+/// Lo que hace falta para responder a los clientes.
+pub struct Estado {
+    pub ring: Arc<Mutex<LiveRing>>,
+    pub pendiente: Arc<Mutex<Pendiente>>,
+    pub db: PathBuf,
+    pub ebpf: bool,
+}
 
 /// Enlaza el socket Unix con permisos de grupo (0660) y lo deja escuchando.
 /// El grupo lo hereda del proceso (servicio: `Group=caudalghost`). Sustituye al
 /// antiguo parche 0666: ahora solo el grupo del servicio puede conectar.
 pub fn bind(socket_path: &Path) -> std::io::Result<UnixListener> {
-    let _ = std::fs::remove_file(socket_path); // socket huérfano de una corrida previa
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    match UnixStream::connect(socket_path) {
+        // Si alguien contesta, es otro daemon: quitárselo lo dejaría midiendo sin que nadie
+        // lo vea.
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                format!(
+                    "ya hay un CaudalGhost escuchando en {}",
+                    socket_path.display()
+                ),
+            ))
+        }
+        // Un socket huérfano de una corrida previa. (Un archivo cualquiera también rechaza la
+        // conexión: ese no se toca.)
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            if std::fs::symlink_metadata(socket_path)?
+                .file_type()
+                .is_socket()
+            {
+                std::fs::remove_file(socket_path)?;
+            }
+        }
+        // No hay nada, o no es nuestro: lo dirá el propio enlace.
+        Err(_) => {}
+    }
     let listener = UnixListener::bind(socket_path)?;
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o660))?;
     Ok(listener)
 }
@@ -108,12 +180,8 @@ impl ConnLimiter {
 
 /// Bucle de aceptación: un hilo por conexión. El listener ya viene enlazado por
 /// `bind()`, de modo que el llamador puede señalar readiness antes de aceptar.
-pub fn serve(
-    listener: UnixListener,
-    ring: Arc<Mutex<LiveRing>>,
-    db_path: String,
-    ebpf_active: bool,
-) -> std::io::Result<()> {
+pub fn serve(listener: UnixListener, estado: Estado) -> std::io::Result<()> {
+    let estado = Arc::new(estado);
     let limiter = ConnLimiter::new(MAX_CONNS);
     for stream in listener.incoming() {
         let stream = match stream {
@@ -130,22 +198,16 @@ pub fn serve(
             drop(stream);
             continue;
         };
-        let ring = ring.clone();
-        let db = db_path.clone();
+        let estado = estado.clone();
         std::thread::spawn(move || {
             let _guard = guard; // libera el slot al terminar el hilo
-            let _ = handle(stream, &ring, &db, ebpf_active);
+            let _ = handle(stream, &estado);
         });
     }
     Ok(())
 }
 
-fn handle(
-    stream: UnixStream,
-    ring: &Arc<Mutex<LiveRing>>,
-    db_path: &str,
-    ebpf_active: bool,
-) -> anyhow::Result<()> {
+fn handle(stream: UnixStream, estado: &Estado) -> anyhow::Result<()> {
     // Timeouts: cierran a un cliente que conecta y no habla (o deja de leer),
     // liberando el slot de conexión en vez de bloquear el hilo para siempre.
     let read_half = stream.try_clone()?;
@@ -170,7 +232,7 @@ fn handle(
             }
             LineOutcome::Line => {
                 let resp = match serde_json::from_str::<Request>(line.trim()) {
-                    Ok(req) => dispatch(req, ring, db_path, ebpf_active),
+                    Ok(req) => dispatch(req, estado),
                     Err(e) => Response::Error {
                         message: format!("petición inválida: {e}"),
                     },
@@ -191,82 +253,50 @@ fn write_response(writer: &mut impl Write, resp: &Response) -> anyhow::Result<()
     Ok(())
 }
 
-fn dispatch(
-    req: Request,
-    ring: &Arc<Mutex<LiveRing>>,
-    db_path: &str,
-    ebpf_active: bool,
-) -> Response {
+fn dispatch(req: Request, estado: &Estado) -> Response {
     match req {
         Request::Ping => Response::Pong {
             version: env!("CARGO_PKG_VERSION").into(),
-            ebpf: ebpf_active,
+            ebpf: estado.ebpf,
         },
         Request::Snapshot { seconds } => {
-            let ring = ring.lock().unwrap();
+            let ring = candado(&estado.ring);
             Response::Snapshot {
                 samples: ring.ultimos(seconds.min(3600).into(), epoch_now()),
                 clases: ring.clases().clone(),
             }
         }
-        Request::TotalApps { start, end } => match storage::open(Path::new(db_path)) {
-            Ok(conn) => match storage::query_total_apps(&conn, start, end, epoch_now()) {
-                Ok(rows) => Response::TotalApps { rows },
-                Err(e) => Response::Error {
-                    message: e.to_string(),
-                },
-            },
-            Err(e) => Response::Error {
-                message: e.to_string(),
-            },
-        },
-        Request::Total { start, end } => {
-            // Cada consulta abre su propia conexión de lectura: WAL permite
-            // lectores concurrentes con el escritor del daemon.
-            match storage::open(Path::new(db_path)) {
-                Ok(conn) => match storage::query_total(&conn, start, end, epoch_now())
-                    .and_then(|rows| Ok((rows, storage::leer_clases(&conn)?)))
-                {
-                    Ok((rows, clases)) => Response::Total { rows, clases },
-                    Err(e) => Response::Error {
-                        message: e.to_string(),
-                    },
-                },
-                Err(e) => Response::Error {
-                    message: e.to_string(),
-                },
-            }
-        }
-        Request::Series { start, end, bucket } => match storage::open(Path::new(db_path)) {
-            Ok(conn) => match storage::query_series(&conn, start, end, bucket, epoch_now()) {
-                Ok(points) => Response::Series { points },
-                Err(e) => Response::Error {
-                    message: e.to_string(),
-                },
-            },
-            Err(e) => Response::Error {
-                message: e.to_string(),
-            },
-        },
-        Request::TopRemotes { start, end, app } => match storage::open(Path::new(db_path)) {
-            Ok(conn) => {
-                match storage::query_top_remotes(&conn, start, end, app.as_deref(), epoch_now()) {
-                    Ok(rows) => Response::TopRemotes {
-                        rows: rows
-                            .into_iter()
-                            .map(|(host, rx, tx)| RemoteRow { host, rx, tx })
-                            .collect(),
-                    },
-                    Err(e) => Response::Error {
-                        message: e.to_string(),
-                    },
-                }
-            }
-            Err(e) => Response::Error {
-                message: e.to_string(),
-            },
-        },
+        historico => consultar(historico, estado).unwrap_or_else(|e| Response::Error {
+            message: format!("{e:#}"),
+        }),
     }
+}
+
+/// Peticiones sobre el histórico.
+fn consultar(req: Request, estado: &Estado) -> anyhow::Result<Response> {
+    let _turno = CONSULTAS.esperar();
+    let now = epoch_now();
+    let clases = candado(&estado.ring).clases().clone();
+    con_foto(&estado.db, &estado.pendiente, |foto| {
+        Ok(match req {
+            Request::Total { start, end } => Response::Total {
+                rows: foto.total(start, end, now)?,
+                clases,
+            },
+            Request::TotalApps { start, end } => Response::TotalApps {
+                rows: foto.apps(start, end, now)?,
+            },
+            Request::Series { start, end, bucket } => Response::Series {
+                points: foto.serie(start, end, bucket, &clases, now)?,
+            },
+            Request::TopRemotes { start, end, app } => Response::TopRemotes {
+                rows: foto.hosts(start, end, app.as_deref(), now)?,
+            },
+            Request::Ping | Request::Snapshot { .. } => {
+                unreachable!("se responden sin la base")
+            }
+        })
+    })
 }
 
 pub fn epoch_now() -> i64 {
@@ -281,6 +311,7 @@ mod tests {
     use super::*;
     use crate::live::LiveRing;
     use crate::storage;
+    use caudalghost_core::iface::Clase;
     use caudalghost_core::proto::{Bucket, Request, Response};
     use caudalghost_core::types::{IfaceDelta, Sample};
     use std::io::{BufRead, BufReader, Write};
@@ -297,8 +328,16 @@ mod tests {
             .unwrap();
         conn.execute("INSERT INTO day_app VALUES (86400, 'firefox', 300, 30)", [])
             .unwrap();
+        // Lo deja así el mantenimiento: ese día ya está agregado.
+        storage::guardar_marcas_de_prueba(&conn, 2 * 86_400);
+        storage::preparar(&conn, &[], &[("corp0".to_string(), Clase::Virtual)].into())
+            .unwrap()
+            .commit()
+            .unwrap();
+        let clases = storage::leer_clases(&conn).unwrap();
         drop(conn);
         let ring = Arc::new(Mutex::new(LiveRing::new(3600)));
+        *ring.lock().unwrap().clases_mut() = clases;
         ring.lock().unwrap().push(Sample {
             ts: epoch_now(),
             deltas: vec![IfaceDelta {
@@ -309,10 +348,15 @@ mod tests {
             apps: vec![],
             flows: vec![],
         });
-        let db_s = db.to_string_lossy().into_owned();
         let listener = bind(&sock).unwrap();
+        let estado = Estado {
+            ring,
+            pendiente: Default::default(),
+            db,
+            ebpf: false,
+        };
         std::thread::spawn(move || {
-            let _ = serve(listener, ring, db_s, false);
+            let _ = serve(listener, estado);
         });
         (dir, sock)
     }
@@ -336,6 +380,24 @@ mod tests {
         let _l = bind(&sock).unwrap();
         let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o660);
+    }
+
+    #[test]
+    fn bind_reemplaza_un_socket_huerfano_pero_no_el_de_otro_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("api.sock");
+        let primero = bind(&sock).unwrap();
+        let e = bind(&sock).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse);
+        assert!(UnixStream::connect(&sock).is_ok(), "el primero sigue ahí");
+        drop(primero); // murió sin borrar el socket
+        assert!(sock.exists());
+        assert!(bind(&sock).is_ok());
+        // Una ruta equivocada no borra el archivo que haya en ella.
+        let archivo = dir.path().join("notas.txt");
+        std::fs::write(&archivo, b"mis notas").unwrap();
+        assert!(bind(&archivo).is_err());
+        assert_eq!(std::fs::read(&archivo).unwrap(), b"mis notas");
     }
 
     #[test]
@@ -404,12 +466,10 @@ mod tests {
 
     #[test]
     fn total_y_snapshot_dicen_la_clase_de_cada_interfaz() {
-        use caudalghost_core::iface::Clase;
         let (dir, sock) = arranca_servidor();
         let conn = storage::open(&dir.path().join("t.db")).unwrap();
         conn.execute("INSERT INTO day_iface VALUES (86400, 'corp0', 450, 40)", [])
             .unwrap();
-        storage::guardar_clase(&conn, "corp0", Clase::Virtual).unwrap();
         let Response::Total { rows, clases } = pide(
             &sock,
             &Request::Total {
@@ -515,6 +575,31 @@ mod tests {
         drop(g1);
         assert_eq!(lim.active(), 1);
         assert!(lim.try_acquire().is_some(), "tras liberar uno hay sitio");
+    }
+
+    #[test]
+    fn nunca_hay_mas_consultas_a_la_vez_que_turnos_y_todas_acaban() {
+        let turnos = Turnos::new(3);
+        let (dentro, maximo, hechas) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        std::thread::scope(|s| {
+            for _ in 0..24 {
+                s.spawn(|| {
+                    let _turno = turnos.esperar();
+                    let ahora = dentro.fetch_add(1, Ordering::SeqCst) + 1;
+                    maximo.fetch_max(ahora, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(5));
+                    dentro.fetch_sub(1, Ordering::SeqCst);
+                    hechas.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(hechas.into_inner(), 24);
+        assert_eq!(maximo.into_inner(), 3);
+        assert_eq!(*candado(&turnos.libres), 3, "se devuelven todos");
     }
 
     #[test]

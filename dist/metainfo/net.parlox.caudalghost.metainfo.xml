@@ -35,6 +35,11 @@
     <binary>caudalghost-gui</binary>
   </provides>
   <releases>
+    <release version="0.9.0" date="2026-12-23">
+      <description>
+        <p>Sensor nuevo: cada app y cada host muestran lo que de verdad cruzó la red, contado una vez. El tráfico interno del equipo ya no cuenta, el minuto en curso se ve al momento, y si la base falla no se deja de medir.</p>
+      </description>
+    </release>
     <release version="0.8.4" date="2026-12-23">
       <description>
         <p>Cada tarjeta se ordena por bajada, subida o total, y el gráfico en vivo avanza parejo desde el primer segundo.</p>

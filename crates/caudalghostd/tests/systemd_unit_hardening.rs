@@ -1,6 +1,6 @@
 //! Test de regresión del endurecimiento de la unit systemd (heredado de 0.3.0).
 //! Fija como CONTRATO que (a) las directivas de seguridad críticas siguen
-//! presentes y (b) las "landmines" que rompen el kprobe eBPF no se reintroducen
+//! presentes y (b) las "landmines" que rompen el sensor eBPF no se reintroducen
 //! como directivas activas. NO arranca el daemon; solo lee `dist/systemd/`.
 //!
 //! Guardarraíl de la 0.8.0 "no perder lo ganado": si alguien degrada la unit en
@@ -46,7 +46,7 @@ fn unit_conserva_controles_de_seguridad_criticos() {
 #[test]
 fn unit_no_reintroduce_landmines_que_rompen_ebpf() {
     let lines = active_lines();
-    // Estas directivas ACTIVAS rompen el kprobe eBPF (documentadas en la unit como
+    // Estas directivas ACTIVAS rompen el sensor eBPF (documentadas en la unit como
     // "NO poner"); solo deben existir en comentarios, ya filtrados arriba.
     let prohibidas = [
         "MemoryDenyWriteExecute",
