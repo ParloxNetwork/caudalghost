@@ -33,9 +33,9 @@ pub struct Marcas {
     pub hora: i64,
     /// Y antes de aquí, la de días.
     pub dia: i64,
-    /// Antes de aquí se han borrado minutos.
+    /// Desde aquí están todos los minutos; antes, se han borrado.
     pub sin_minutos: i64,
-    /// Y antes de aquí, horas.
+    /// Y desde aquí, todas las horas.
     pub sin_horas: i64,
 }
 
@@ -99,9 +99,12 @@ impl Capas {
         piso(now - self.ret_hora, DIA)
     }
 
-    /// Primer instante del que quedan todos los minutos.
+    /// Primer instante del que quedan todos los minutos. Donde ya faltan horas, no se puede
+    /// cortar por minutos.
     fn minutos_desde(&self, now: i64, marcas: Marcas) -> i64 {
-        self.sobran_minutos(now).max(marcas.sin_minutos)
+        self.sobran_minutos(now)
+            .max(marcas.sin_minutos)
+            .max(self.horas_desde(now, marcas))
     }
 
     /// Primer instante del que quedan todas las horas.

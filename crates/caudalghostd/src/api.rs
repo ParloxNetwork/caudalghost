@@ -71,6 +71,7 @@ pub struct Estado {
 /// El grupo lo hereda del proceso (servicio: `Group=caudalghost`). Sustituye al
 /// antiguo parche 0666: ahora solo el grupo del servicio puede conectar.
 pub fn bind(socket_path: &Path) -> std::io::Result<UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     match UnixStream::connect(socket_path) {
         // Si alguien contesta, es otro daemon: quitárselo lo dejaría midiendo sin que nadie
         // lo vea.
@@ -83,15 +84,20 @@ pub fn bind(socket_path: &Path) -> std::io::Result<UnixListener> {
                 ),
             ))
         }
-        // Un socket huérfano de una corrida previa.
+        // Un socket huérfano de una corrida previa. (Un archivo cualquiera también rechaza la
+        // conexión: ese no se toca.)
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            std::fs::remove_file(socket_path)?
+            if std::fs::symlink_metadata(socket_path)?
+                .file_type()
+                .is_socket()
+            {
+                std::fs::remove_file(socket_path)?;
+            }
         }
         // No hay nada, o no es nuestro: lo dirá el propio enlace.
         Err(_) => {}
     }
     let listener = UnixListener::bind(socket_path)?;
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o660))?;
     Ok(listener)
 }
@@ -387,6 +393,11 @@ mod tests {
         drop(primero); // murió sin borrar el socket
         assert!(sock.exists());
         assert!(bind(&sock).is_ok());
+        // Una ruta equivocada no borra el archivo que haya en ella.
+        let archivo = dir.path().join("notas.txt");
+        std::fs::write(&archivo, b"mis notas").unwrap();
+        assert!(bind(&archivo).is_err());
+        assert_eq!(std::fs::read(&archivo).unwrap(), b"mis notas");
     }
 
     #[test]

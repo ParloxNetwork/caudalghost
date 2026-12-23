@@ -12,8 +12,8 @@
 //! Cada punto lleva DOS copias del contador. El kernel se salta un programa si otro hilo fue
 //! interrumpido dentro de él en ese mismo procesador, y esa cuenta se perdería. La primera
 //! copia cuenta y deja un acuse en la ficha del hilo; la segunda, que corre justo después,
-//! solo cuenta si no lo encuentra. Para perder un dato, el kernel tendría que saltarse las
-//! dos.
+//! solo cuenta si no lo encuentra. Para perder un dato, el kernel tendría que saltarse dos
+//! seguidas.
 //!
 //! De un datagrama UDP falta ahí el otro extremo. Lo anota otro programa un momento antes,
 //! dentro de la misma llamada. Si el kernel se lo salta, el dato sale «(sin nombre)», pero

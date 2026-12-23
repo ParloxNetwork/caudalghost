@@ -135,14 +135,7 @@ impl Daemon {
         // Primero se cierra: al hacerlo, SQLite toca sus archivos por el nombre, y después
         // ese nombre es de la nueva.
         self.conn = None;
-        let nueva = {
-            // Con el candado: que ninguna consulta la abra a medio cambiar.
-            let mut p = candado(&self.pendiente);
-            let nueva = storage::reemplazar(&self.ruta, &motivo)?;
-            p.base_nueva();
-            nueva
-        };
-        self.estrenar(nueva);
+        self.estrenar(|ruta| storage::reemplazar(ruta, &motivo))?;
         self.volcar()
     }
 
@@ -160,7 +153,7 @@ impl Daemon {
             return Ok(());
         }
         if self.conn.is_none() {
-            self.estrenar(storage::open_or_recover(&self.ruta)?);
+            self.estrenar(storage::open_or_recover)?;
         }
         let tx = storage::preparar(self.conn()?, &lote, &self.clases)?;
         let mut p = candado(&self.pendiente);
@@ -171,15 +164,23 @@ impl Daemon {
         Ok(())
     }
 
-    /// Empieza a usar una base que puede ser nueva: que no le falte la clase de ninguna
-    /// interfaz conocida.
-    fn estrenar(&mut self, conn: Connection) {
-        self.conn = Some(conn);
+    /// Pasa a usar otra base. Con el candado tomado, para que ninguna consulta la abra a medio
+    /// cambiar ni la confunda con la anterior.
+    fn estrenar(
+        &mut self,
+        abrir: impl FnOnce(&Path) -> anyhow::Result<Connection>,
+    ) -> anyhow::Result<()> {
+        let mut p = candado(&self.pendiente);
+        self.conn = Some(abrir(&self.ruta)?);
+        p.base_nueva();
+        drop(p);
+        // Puede estar vacía: que no le falte la clase de ninguna interfaz conocida.
         self.clases = candado(&self.ring)
             .clases()
             .iter()
             .map(|(iface, clase)| (iface.to_string(), clase))
             .collect();
+        Ok(())
     }
 
     fn conn(&self) -> anyhow::Result<&Connection> {
@@ -493,7 +494,11 @@ mod tests {
         }
         assert!(b.d.fallando);
         std::fs::remove_dir(&ruta).unwrap();
+        // Una consulta lenta denuncia la base anterior cuando ya se está usando otra.
+        let antes = candado(&b.pendiente).generacion();
         b.d.tick(vec![c("eth0", 400, 0)], 300);
+        candado(&b.pendiente).denunciar(antes, "dañada".into());
+        assert_eq!(candado(&b.pendiente).denuncia(), None);
         assert_eq!(b.guardado(), 300);
         assert_eq!(b.clases_guardadas().de("eth0"), Clase::Fisica);
     }

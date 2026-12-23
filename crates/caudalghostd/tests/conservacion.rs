@@ -62,6 +62,8 @@ struct Mundo {
     contadores: [(u64, u64); 3],
     /// La primera lectura tras arrancar solo sirve de línea base.
     con_base: bool,
+    /// Minutos que el sensor estará sin decir nada (nadie usa la red, o no pudo cargar).
+    sin_sensor: i64,
     ifaces: Verdad,
     apps: Verdad,
 }
@@ -85,6 +87,7 @@ impl Mundo {
             azar: Azar(semilla),
             contadores: [(0, 0); 3],
             con_base: false,
+            sin_sensor: 0,
             ifaces: Verdad::new(),
             apps: Verdad::new(),
         }
@@ -113,6 +116,10 @@ impl Mundo {
         }
         self.con_base = true;
         self.d.tick(lectura, self.reloj);
+        if self.sin_sensor > 0 {
+            self.sin_sensor -= 1;
+            return;
+        }
         // El sensor: unas apps con unos cuantos hosts cada una.
         let mut r = Reparto::default();
         for app in APPS {
@@ -221,6 +228,9 @@ fn faenas(semilla: u64) {
                 en_el_futuro = None;
             }
             _ => {}
+        }
+        if m.azar.milesimas(3) {
+            m.sin_sensor = m.azar.hasta(500);
         }
         if rota == 0 && m.azar.milesimas(15) {
             rota = 1 + m.azar.hasta(20);

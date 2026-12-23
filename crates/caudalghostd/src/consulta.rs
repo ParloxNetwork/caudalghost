@@ -294,7 +294,8 @@ fn sumar_filas(
                 if acc.len() >= tope {
                     juntar_los_menores(&mut acc);
                 }
-                acc.insert(nombre.to_string(), suma);
+                // Puede ser «(otros)», y acabar de crearse.
+                sumar(acc.entry(nombre.to_string()).or_default(), suma);
             }
         }
     }
@@ -307,11 +308,13 @@ fn juntar_los_menores(acc: &mut HashMap<String, (u64, u64)>) {
     let mut sumas: Vec<u64> = acc.values().map(|(rx, tx)| rx + tx).collect();
     let mitad = sumas.len() / 2;
     let corte = *sumas.select_nth_unstable(mitad).1;
-    // Con muchos empatados en el corte, quedarse con todos no liberaría nada.
-    let mut empatados = mitad;
+    // Puede haber muchos empatados justo en el corte: de esos, solo los que falten hasta
+    // completar la mitad.
+    let mayores = sumas.iter().filter(|s| **s > corte).count();
+    let mut empatados = mitad.saturating_sub(mayores);
     acc.retain(|_, s| {
         let suma = s.0 + s.1;
-        let queda = suma > corte || (suma == corte && empatados.checked_sub(1).is_some());
+        let queda = suma > corte || (suma == corte && empatados > 0);
         if suma == corte {
             empatados = empatados.saturating_sub(1);
         }
@@ -954,12 +957,18 @@ mod tests {
                  FROM n",
         )
         .unwrap();
+        // Una fila «(otros)» que llega con el mapa ya lleno se suma a la que se esté formando.
+        conn.execute_batch(
+            "INSERT INTO minute_app_remote VALUES (999960, 'ff', '(otros)', 50, 5);
+             INSERT INTO minute_app_remote VALUES (999960, 'gg', '(otros)', 50, 5);",
+        )
+        .unwrap();
         let mut stmt = conn
             .prepare("SELECT remote, rx, tx FROM minute_app_remote ORDER BY ts")
             .unwrap();
         let entero = sumar_filas(stmt.query([]).unwrap(), usize::MAX).unwrap();
         let acotado = sumar_filas(stmt.query([]).unwrap(), 300).unwrap();
-        assert_eq!(entero.len(), 5_000);
+        assert_eq!(entero.len(), 5_001);
         assert!(acotado.len() <= 301, "{}", acotado.len());
         let total = |m: &HashMap<String, (u64, u64)>| {
             let mut t = (0, 0);
@@ -967,6 +976,24 @@ mod tests {
             t
         };
         assert_eq!(total(&acotado), total(&entero));
+        // Justo al llegar al tope, también.
+        for tope in 4_990..=5_001 {
+            let m = sumar_filas(stmt.query([]).unwrap(), tope).unwrap();
+            assert_eq!(total(&m), total(&entero), "tope {tope}");
+        }
+        // Con todos empatados también se libera la mitad, no uno: si no, cada fila nueva
+        // obligaría a repasarlos todos.
+        let mut iguales: HashMap<_, _> = (0..1_000).map(|i| (format!("h{i}"), (5, 1))).collect();
+        juntar_los_menores(&mut iguales);
+        assert_eq!(iguales.len(), 501);
+        assert_eq!(total(&iguales), (5_000, 1_000));
+        // Y si unos pocos son mayores, son los que se quedan.
+        let mut casi: HashMap<_, _> = (0..1_000)
+            .map(|i| (format!("h{i}"), (if i < 400 { 9 } else { 5 }, 1)))
+            .collect();
+        juntar_los_menores(&mut casi);
+        assert_eq!(casi.len(), 501);
+        assert!((0..400).all(|i| casi.contains_key(&format!("h{i}"))));
         for i in [7, 1_007, 2_007, 3_007, 4_007] {
             assert_eq!(
                 acotado[&format!("h{i}")],

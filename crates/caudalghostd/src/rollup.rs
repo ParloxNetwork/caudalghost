@@ -96,13 +96,14 @@ fn agregar_hosts(tx: &Transaction, n: &Nivel, desde: i64, hasta: i64) -> rusqlit
 
 /// Poda por retención. La tabla de días no se poda jamás (histórico indefinido).
 ///
-/// Borra solo horas y días enteros (los límites son los de `Capas`, los mismos que usan las
-/// consultas), y nunca algo que no esté ya en la capa siguiente.
+/// Nunca borra algo que no esté ya en la capa siguiente, y deja siempre entera la última hora
+/// (o el último día) que toca. Así, de la marca en adelante no falta nada, aunque esta hora
+/// resulte estar adelantada y al corregirla se siga registrando en ese mismo día.
 fn podar(conn: &Connection, capas: &Capas, now: i64) -> rusqlite::Result<()> {
     let marcas = leer_marcas(conn, capas)?;
     let sobran_minutos = capas.sobran_minutos(now).min(marcas.hora);
     let sobran_horas = capas.sobran_horas(now).min(marcas.dia);
-    for (tabla, hasta, gran, marca, antes) in [
+    for (tabla, sobran, gran, marca, antes) in [
         (
             capas.minuto,
             sobran_minutos,
@@ -118,23 +119,24 @@ fn podar(conn: &Connection, capas: &Capas, now: i64) -> rusqlite::Result<()> {
             marcas.sin_horas,
         ),
     ] {
-        let ultimo: Option<i64> = conn
-            .query_row(
-                &format!("SELECT ts FROM {tabla} WHERE ts < ?1 ORDER BY ts DESC LIMIT 1"),
+        let borde = |orden, hasta: i64| -> rusqlite::Result<Option<i64>> {
+            conn.query_row(
+                &format!("SELECT ts FROM {tabla} WHERE ts < ?1 ORDER BY ts {orden} LIMIT 1"),
                 [hasta],
                 |r| r.get(0),
             )
-            .optional()?;
-        let Some(ultimo) = ultimo else { continue };
-        if !hora_creible(conn, now)? {
+            .optional()
+        };
+        let Some(ultimo) = borde("DESC", sobran)? else {
+            continue;
+        };
+        let hasta = piso(ultimo, gran);
+        if borde("ASC", hasta)?.is_none() || !hora_creible(conn, now)? {
             continue;
         }
-        // La marca dice hasta dónde faltan de verdad, no hasta dónde sobraban: si esta hora
-        // resultara estar adelantada, lo que se registre al corregirla estará completo.
-        let faltan = piso(ultimo, gran) + gran;
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
         tx.execute(&format!("DELETE FROM {tabla} WHERE ts < ?1"), [hasta])?;
-        meta_set(&tx, marca, faltan.max(antes))?;
+        meta_set(&tx, marca, hasta.max(antes))?;
         tx.commit()?;
     }
     Ok(())
@@ -373,7 +375,11 @@ mod tests {
         // Si de verdad se usa el equipo en esa otra fecha, se da por buena.
         registrar_lo_creible(&conn, futuro);
         maintain(&conn, futuro).unwrap();
-        assert_eq!(suma(&conn, "minute_iface", "1").0, MINUTOS_CREIBLES);
+        let ultima_hora = 60; // la última que toca la poda se queda entera
+        assert_eq!(
+            suma(&conn, "minute_iface", "1").0,
+            MINUTOS_CREIBLES + ultima_hora
+        );
         assert_eq!(suma(&conn, "day_iface", "1").0, MINUTOS_CREIBLES);
     }
 
@@ -395,7 +401,11 @@ mod tests {
         maintain(&conn, hoy).unwrap();
         // Ocho días adelantado: los minutos de hosts (7 días) parecen viejos y se borran.
         maintain(&conn, hoy + 8 * DIA).unwrap();
-        assert_eq!(suma(&conn, "minute_app_remote", "1").0, 0);
+        assert_eq!(
+            suma(&conn, "minute_app_remote", "1").0,
+            10,
+            "queda la última hora"
+        );
         // Se corrige la hora, y se sigue midiendo.
         hosts(hoy + HORA, 1);
         let visto = |a, b| -> u64 {
@@ -409,13 +419,87 @@ mod tests {
     }
 
     #[test]
+    fn dos_saltos_de_reloj_no_esconden_las_horas_del_dia() {
+        use crate::consulta::Foto;
+        // Hosts a las 10:15; el reloj salta 100 días y se usa el equipo seis horas; se
+        // corrige, y hay más hosts a las 12:15. Del día se tiene que ver todo.
+        let conn = mem();
+        let dia = 1_000 * DIA;
+        let hosts = |ts: i64, n: i64| {
+            let fila = ("ff".to_string(), "a.com".to_string(), n as u64, 0);
+            let minuto = crate::pendiente::Minuto {
+                ts,
+                hosts: vec![fila],
+                ..Default::default()
+            };
+            storage::preparar(&conn, &[std::sync::Arc::new(minuto)], &Default::default())
+                .unwrap()
+                .commit()
+                .unwrap();
+        };
+        hosts(dia + 9 * HORA, 1_000);
+        hosts(dia + 10 * HORA + 900, 100);
+        maintain(&conn, dia + 10 * HORA + 960).unwrap();
+        let futuro = dia + 100 * DIA + 17 * HORA;
+        registrar_lo_creible(&conn, futuro);
+        maintain(&conn, futuro).unwrap();
+        maintain(&conn, futuro + 60).unwrap();
+        hosts(dia + 10 * HORA + 1_800, 10);
+        hosts(dia + 12 * HORA + 900, 1);
+        let ahora = dia + 13 * HORA;
+        maintain(&conn, ahora).unwrap();
+        let visto = |a, b| -> u64 {
+            let filas = Foto::sola(&conn).hosts(a, b, None, ahora).unwrap();
+            filas.iter().map(|f| f.rx).sum()
+        };
+        assert_eq!(visto(dia, ahora), 1_111);
+        assert_eq!(visto(dia + 9 * HORA, dia + 10 * HORA), 1_000, "por horas");
+        assert_eq!(visto(dia + 10 * HORA, dia + 11 * HORA), 110);
+        assert_eq!(
+            visto(dia + 10 * HORA + 1_800, ahora),
+            11,
+            "al minuto desde entonces"
+        );
+        assert_eq!(visto(0, i64::MAX), 1_111);
+    }
+
+    #[test]
+    fn la_marca_de_poda_tampoco_retrocede() {
+        let conn = mem();
+        let hoy = 1_000 * DIA + 10 * HORA;
+        let poner = |ts: i64| {
+            conn.execute(
+                "INSERT INTO minute_app_remote VALUES (?1,'ff','a',1,0)",
+                [ts],
+            )
+            .unwrap()
+        };
+        poner(hoy - 5 * HORA);
+        poner(hoy);
+        let futuro = hoy + 10 * DIA;
+        registrar_lo_creible(&conn, futuro);
+        maintain(&conn, futuro).unwrap();
+        let marca = meta_get(&conn, "minute_pruned_app_remote").unwrap();
+        assert_eq!(marca, Some(hoy));
+        conn.execute("DELETE FROM minute_app_remote", []).unwrap(); // y después, todo lo demás
+                                                                    // El reloj vuelve a la mañana, y hay tráfico; y otra vez al futuro.
+        poner(hoy - 7 * HORA);
+        poner(hoy - 6 * HORA);
+        maintain(&conn, futuro + 60).unwrap();
+        let marca = meta_get(&conn, "minute_pruned_app_remote").unwrap();
+        assert_eq!(marca, Some(hoy), "lo borrado sigue borrado");
+    }
+
+    #[test]
     fn nunca_se_poda_lo_que_no_esta_en_la_capa_siguiente() {
         let conn = mem();
         let now = 1_000 * DIA;
         registrar_lo_creible(&conn, now);
         conn.execute_batch(
             "INSERT INTO minute_iface VALUES (60, 'viejo', 5, 5);
-             INSERT INTO hour_iface VALUES (86400, 'viejo', 7, 7);",
+             INSERT INTO minute_iface VALUES (7260, 'ultimo', 1, 1);
+             INSERT INTO hour_iface VALUES (86400, 'viejo', 7, 7);
+             INSERT INTO hour_iface VALUES (259200, 'ultimo', 1, 1);",
         )
         .unwrap();
         podar(&conn, &IFACE_FAMILY.capas, now).unwrap(); // sin agregar antes
@@ -425,6 +509,11 @@ mod tests {
         assert_eq!(suma(&conn, "minute_iface", "iface = 'viejo'"), (0, 0));
         assert_eq!(suma(&conn, "hour_iface", "iface = 'viejo'"), (0, 0));
         assert_eq!(suma(&conn, "day_iface", "iface = 'viejo'"), (12, 12));
+        // La última hora y el último día que tocaba la poda se quedan enteros.
+        assert_eq!(suma(&conn, "minute_iface", "iface = 'ultimo'"), (1, 1));
+        assert_eq!(suma(&conn, "hour_iface", "iface = 'ultimo'"), (1, 1));
+        assert_eq!(meta_get(&conn, "minute_pruned").unwrap(), Some(7_200));
+        assert_eq!(meta_get(&conn, "hour_pruned").unwrap(), Some(259_200));
     }
 
     #[test]
@@ -449,7 +538,7 @@ mod tests {
         let conn = mem();
         let now = 1_000 * DIA;
         registrar_lo_creible(&conn, now);
-        for dias in [1, 6, 8, 89, 91, 729, 731] {
+        for dias in [1, 6, 8, 9, 89, 91, 92, 729, 731, 732] {
             conn.execute_batch(&format!(
                 "INSERT INTO minute_iface VALUES ({ts}, 'e', 1, 1);
                  INSERT INTO minute_app_remote VALUES ({ts}, 'a', 'h', 1, 1);",
@@ -458,13 +547,14 @@ mod tests {
             .unwrap();
         }
         maintain(&conn, now).unwrap();
-        let quedan = |tabla| suma(&conn, tabla, "tx = 1 OR tx > 1").1;
-        assert_eq!(quedan("minute_iface"), 4, "90 días");
-        assert_eq!(quedan("hour_iface"), 6, "2 años");
-        assert_eq!(quedan("day_iface"), 7, "para siempre");
-        assert_eq!(quedan("minute_app_remote"), 2, "7 días");
-        assert_eq!(quedan("hour_app_remote"), 4, "90 días");
-        assert_eq!(quedan("day_app_remote"), 7, "para siempre");
+        let quedan = |tabla| suma(&conn, tabla, "tx > 0").1;
+        // Lo que no pasa de la retención, y el primero que pasa (91, 731, 8 y 91 días).
+        assert_eq!(quedan("minute_iface"), 6, "90 días");
+        assert_eq!(quedan("hour_iface"), 9, "2 años");
+        assert_eq!(quedan("day_iface"), 10, "para siempre");
+        assert_eq!(quedan("minute_app_remote"), 3, "7 días");
+        assert_eq!(quedan("hour_app_remote"), 6, "90 días");
+        assert_eq!(quedan("day_app_remote"), 10, "para siempre");
     }
 
     #[test]
