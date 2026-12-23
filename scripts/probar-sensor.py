@@ -6,6 +6,11 @@
 Arranca un daemon aparte, con su propia base y su propio socket (no toca el instalado).
 Cada caso corre en un proceso con nombre propio, a la vez que los demás, y dice cuántos
 bytes envió y recibió según el kernel; luego se compara con lo que midió el daemon.
+
+Son dos partes: que se cuente bien (por loopback) y que se cuente solo lo que sale del
+equipo. La segunda monta redes de mentira (puentes y espacios de red con prefijo «cg») y las
+quita al terminar. Mejor en una máquina virtual: si hay un CaudalGhost instalado, también
+verá pasar estos datos.
 """
 import ctypes
 import json
@@ -315,85 +320,218 @@ def pide(sock, peticion):
         return json.loads(s.makefile().readline())
 
 
-def lanzar(caso):
+def lanzar(*args, espacio=None):
     """Un proceso por caso, fuera del cgroup de la sesión: la app sale con su nombre."""
-    cmd = [sys.executable, "-I", os.path.abspath(__file__), "--caso", caso]
+    cmd = [sys.executable, "-I", os.path.abspath(__file__), *map(str, args)]
+    if espacio:
+        cmd = ["ip", "netns", "exec", espacio] + cmd
     if shutil.which("systemd-run"):
         cmd = ["systemd-run", "--scope", "--quiet", "--collect"] + cmd
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
 
 
-def main(daemon, extra):
-    carpeta = tempfile.mkdtemp(prefix="cg-sensor-")
-    sock = f"{carpeta}/s.sock"
-    registro = open(f"{carpeta}/log", "w+")
-    d = subprocess.Popen(
-        [daemon, "--db", f"{carpeta}/p.db", "--socket", sock, "--no-acl-active-users", *extra],
-        stderr=registro,
-    )
-    fallos = 0
-    try:
+class Daemon:
+    """El daemon a prueba, en su propia carpeta."""
+
+    def __init__(self, ruta, extra):
+        self.cmd = [ruta, *extra]
+
+    def __enter__(self):
+        self.carpeta = tempfile.mkdtemp(prefix="cg-sensor-")
+        self.sock = f"{self.carpeta}/s.sock"
+        self.registro = open(f"{self.carpeta}/log", "w+")
+        propio = ["--db", f"{self.carpeta}/p.db", "--socket", self.sock, "--no-acl-active-users"]
+        self.proceso = subprocess.Popen(self.cmd + propio, stderr=self.registro)
         for _ in range(50):
-            if os.path.exists(sock):
+            if os.path.exists(self.sock):
                 break
             time.sleep(0.1)
-        assert pide(sock, {"cmd": "ping"})["ebpf"], "el sensor no cargó"
+        assert pide(self.sock, {"cmd": "ping"})["ebpf"], "el sensor no cargó"
         time.sleep(2)
-        t0 = time.time()
-        real = {}
+        return self
 
-        def correr(c):
-            # Un hilo por caso: así cada proceso se recoge en cuanto termina, y el que muere
-            # enseguida desaparece de /proc (un zombi sin recoger seguiría ahí).
-            real[c] = json.loads(lanzar(c).communicate(timeout=60)[0].splitlines()[-1])
-
-        for h in [en_hilo(correr, c) for c in CASOS]:
-            h.join()
-        time.sleep(6)
-        medido, remotos = {}, {}
-        muestras = pide(sock, {"cmd": "snapshot", "seconds": 120})["samples"]
-        for m in muestras:
-            for f in m["flows"]:
-                x = medido.setdefault(f["app"], [0, 0])
-                x[0] += f["tx"]
-                x[1] += f["rx"]
-                remotos.setdefault(f["app"], set()).add(f["host"])
-        print(f"{'caso':<14}{'enviado':>14}{'medido':>14}   {'recibido':>14}{'medido':>14}")
-        for c in CASOS:
-            r = real[c]
-            if r is None:
-                print(f"{c:<14}(este kernel no lo ofrece)")
-                continue
-            tx, rx, ips = r
-            mtx, mrx = medido.get(f"cg-{c}", [0, 0])
-            bien = (mtx, mrx) == (tx, rx) and remotos.get(f"cg-{c}") == set(ips)
-            fallos += not bien
-            print(f"{c:<14}{tx:>14}{mtx:>14}   {rx:>14}{mrx:>14}   {'ok' if bien else 'MAL'}")
-            if not bien and (mtx, mrx) == (tx, rx):
-                print(f"{'':<14}remotos: {sorted(remotos.get(f'cg-{c}', set()))[:4]} (esperado {sorted(ips)[:4]})")
-        print(f"\n{len(real) - fallos} de {len(real)} casos exactos · kernel {os.uname().release} · {time.time() - t0:.0f} s")
-    finally:
-        d.terminate()
-        d.wait(10)
-        registro.seek(0)
-        avisos = [l for l in registro if "aviso" in l or "no pud" in l or "no cup" in l or "error" in l]
+    def __exit__(self, *_):
+        self.proceso.terminate()
+        self.proceso.wait(10)
+        self.registro.seek(0)
+        claves = ("aviso", "no pud", "no caben", "error")
+        avisos = [l for l in self.registro if any(c in l for c in claves)]
         if avisos:
             print("avisos del daemon:", *avisos, sep="\n  ")
-        shutil.rmtree(carpeta)
-    return 1 if fallos else 0
+        shutil.rmtree(self.carpeta)
+
+    def medido(self):
+        """{app: ([enviado, recibido], {hosts})} de lo que se ve en vivo."""
+        time.sleep(6)
+        r = {}
+        for m in pide(self.sock, {"cmd": "snapshot", "seconds": 120})["samples"]:
+            for f in m["flows"]:
+                bytes_, hosts = r.setdefault(f["app"], ([0, 0], set()))
+                bytes_[0] += f["tx"]
+                bytes_[1] += f["rx"]
+                hosts.add(f["host"])
+        return r
+
+
+def comparar(titulo, real, medido):
+    """`real`: {caso: (enviado, recibido, hosts)}. Devuelve cuántos fallan."""
+    print(f"\n{titulo:<20}{'enviado':>14}{'medido':>14}   {'recibido':>14}{'medido':>14}")
+    fallos = 0
+    for c, r in real.items():
+        if r is None:
+            print(f"{c:<20}(este kernel no lo ofrece)")
+            continue
+        tx, rx, ips = r
+        (mtx, mrx), hosts = medido.get(f"cg-{c}"[:15], ([0, 0], set()))
+        bien = (mtx, mrx) == (tx, rx) and hosts == set(ips)
+        fallos += not bien
+        print(f"{c:<20}{tx:>14}{mtx:>14}   {rx:>14}{mrx:>14}   {'ok' if bien else 'MAL'}")
+        if not bien and (mtx, mrx) == (tx, rx):
+            print(f"{'':<20}hosts: {sorted(hosts)[:4]} (esperado {sorted(ips)[:4]})")
+    print(f"{len(real) - fallos} de {len(real)} casos exactos")
+    return fallos
+
+
+def probar_cuentas(daemon, extra):
+    """Los datos van por loopback: el daemon tiene que contar también lo interno."""
+    real = {}
+
+    def correr(c):
+        # Un hilo por caso: así cada proceso se recoge en cuanto termina, y el que muere
+        # enseguida desaparece de /proc (un zombi sin recoger seguiría ahí).
+        real[c] = json.loads(lanzar("--caso", c).communicate(timeout=60)[0].splitlines()[-1])
+
+    with Daemon(daemon, ["--contar-interno", *extra]) as d:
+        for h in [en_hilo(correr, c) for c in CASOS]:
+            h.join()
+        return comparar("cuentas", {c: real[c] for c in CASOS}, d.medido())
+
+
+# (caso, desde dónde, a qué IP, dónde está esa IP, ¿es red?)
+TOPOLOGIAS = [
+    ("loopback", None, "127.0.0.1", None, False),
+    ("ip-propia", None, "172.31.250.1", None, False),
+    ("a-contenedor", None, "172.31.250.2", "cg-a", False),
+    ("a-contenedor6", None, "fdca:cade::2", "cg-a", False),
+    ("entre-conten", "cg-a", "172.31.250.3", "cg-b", False),
+    ("conten-equipo", "cg-a", "172.31.250.1", None, False),
+    ("afuera", None, "198.18.0.2", "cg-fuera", True),
+    ("conten-afuera", "cg-a", "198.18.0.2", "cg-fuera", True),
+    # Un puente con un túnel dentro es una red de verdad, aunque también tenga contenedores.
+    ("puente-tunel", None, "172.31.251.2", "cg-lan", True),
+]
+
+# Contenedores `cg-a` y `cg-b` en un puente propio; `cg-fuera`, otra red a la que se llega
+# por el equipo; `cg-lan`, en un puente que además tiene un túnel.
+MONTAR = """
+netns add cg-a; netns add cg-b; netns add cg-fuera; netns add cg-lan
+link add cgbr0 type bridge; addr add 172.31.250.1/24 dev cgbr0; link set cgbr0 up
+addr add fdca:cade::1/64 dev cgbr0 nodad
+link add cgbr1 type bridge; addr add 172.31.251.1/24 dev cgbr1; link set cgbr1 up
+link add cggre type gretap remote 192.0.2.1 local 192.0.2.2; link set cggre master cgbr1
+link add cgv-a type veth peer name eth0 netns cg-a; link set cgv-a master cgbr0 up
+link add cgv-b type veth peer name eth0 netns cg-b; link set cgv-b master cgbr0 up
+link add cgv-l type veth peer name eth0 netns cg-lan; link set cgv-l master cgbr1 up
+link add cgv-f type veth peer name eth0 netns cg-fuera; link set cgv-f up
+addr add 198.18.0.1/30 dev cgv-f
+-n cg-a addr add 172.31.250.2/24 dev eth0; -n cg-a link set eth0 up
+-n cg-a addr add fdca:cade::2/64 dev eth0 nodad
+-n cg-b addr add 172.31.250.3/24 dev eth0; -n cg-b link set eth0 up
+-n cg-lan addr add 172.31.251.2/24 dev eth0; -n cg-lan link set eth0 up
+-n cg-fuera addr add 198.18.0.2/30 dev eth0; -n cg-fuera link set eth0 up
+-n cg-a route add default via 172.31.250.1
+-n cg-fuera route add default via 198.18.0.1
+"""
+DESMONTAR = """
+netns del cg-a; netns del cg-b; netns del cg-fuera; netns del cg-lan
+link del cgbr0; link del cgbr1; link del cggre; link del cgv-f
+"""
+IDA, VUELTA = 300 * K, 70 * K
+
+
+def ip(ordenes, exigir):
+    for o in ordenes.replace("\n", ";").split(";"):
+        if o.strip():
+            subprocess.run(["ip", *o.split()], check=exigir, stderr=None if exigir else subprocess.DEVNULL)
+
+
+def servidor(ip_):
+    s = socket.create_server((ip_, 0), family=socket.AF_INET6 if ":" in ip_ else socket.AF_INET)
+    print(s.getsockname()[1], flush=True)
+    a, _ = s.accept()
+    leer_todo(a)
+    a.sendall(bytes(VUELTA))
+    a.close()
+
+
+def cliente(ip_, puerto):
+    c = socket.create_connection((ip_, puerto), 10)
+    c.sendall(bytes(IDA))
+    c.shutdown(socket.SHUT_WR)
+    return leer_todo(c)
+
+
+def probar_que_es_red(daemon, extra):
+    ip(DESMONTAR, False)
+    reenvio = "/proc/sys/net/ipv4/ip_forward"
+    antes = open(reenvio).read()
+    real = {}
+    try:
+        with Daemon(daemon, extra) as d:
+            ip(MONTAR, True)  # con el daemon ya en marcha: debe enterarse de las redes nuevas
+            open(reenvio, "w").write("1")
+            time.sleep(3)
+
+            def correr(caso, desde, a_ip, en, es_red):
+                srv = lanzar("--servidor", caso, a_ip, espacio=en)
+                puerto = srv.stdout.readline().strip()
+                cli = lanzar("--cliente", caso, a_ip, puerto, espacio=desde)
+                recibido = int(cli.communicate(timeout=60)[0])
+                srv.wait(10)
+                assert recibido == VUELTA, f"{caso}: la red de mentira no funciona"
+                real[caso] = (IDA, VUELTA, {a_ip}) if es_red else (0, 0, set())
+
+            for h in [en_hilo(correr, *t) for t in TOPOLOGIAS]:
+                h.join()
+            medido = d.medido()
+            fallos = comparar("¿es red?", {t[0]: real[t[0]] for t in TOPOLOGIAS}, medido)
+            # Los servidores son procesos de este equipo hablando con el equipo: nada.
+            colados = sorted(a for a in medido if a.startswith("cs-"))
+            if colados:
+                print("MAL: se contó tráfico interno de", *colados)
+            return fallos + len(colados)
+    finally:
+        ip(DESMONTAR, False)
+        open(reenvio, "w").write(antes)
+
+
+def nombrar(nombre):
+    with open("/proc/self/comm", "w") as f:
+        f.write(nombre)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--caso"]:
+    orden = sys.argv[1] if len(sys.argv) > 1 else ""
+    if orden == "--caso":
         caso = sys.argv[2]
-        with open("/proc/self/comm", "w") as f:
-            f.write(f"cg-{caso}")
+        nombrar(f"cg-{caso}")
         r = CASOS[caso]()
         print(json.dumps(r and [r[0], r[1], sorted(r[2])]), flush=True)
         if caso == "corto":
             os._exit(0)
         time.sleep(5)  # sigue vivo para que el daemon pueda leer su nombre en /proc
-    elif len(sys.argv) < 2 or os.geteuid() != 0:
+    elif orden == "--servidor":
+        nombrar(f"cs-{sys.argv[2]}")
+        servidor(sys.argv[3])
+    elif orden == "--cliente":
+        nombrar(f"cg-{sys.argv[2]}")
+        print(cliente(sys.argv[3], int(sys.argv[4])), flush=True)
+        time.sleep(5)
+    elif not orden or os.geteuid() != 0:
         sys.exit(__doc__)
     else:
-        sys.exit(main(sys.argv[1], sys.argv[2:]))
+        t0 = time.time()
+        fallos = probar_cuentas(orden, sys.argv[2:]) + probar_que_es_red(orden, sys.argv[2:])
+        print(f"\n{'TODO EXACTO' if not fallos else f'{fallos} FALLOS'} · kernel "
+              f"{os.uname().release} · {time.time() - t0:.0f} s")
+        sys.exit(bool(fallos))

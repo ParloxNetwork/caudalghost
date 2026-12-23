@@ -16,6 +16,9 @@ anyhow.workspace = true
 aya.workspace = true
 posix-acl.workspace = true
 clap.workspace = true
+# Las dos ya estaban en el árbol (la CLI y aya): direcciones propias y tipo de interfaz.
+if-addrs = "0.15"
+libc = "0.2"
 rusqlite.workspace = true
 sd-notify.workspace = true
 serde_json.workspace = true

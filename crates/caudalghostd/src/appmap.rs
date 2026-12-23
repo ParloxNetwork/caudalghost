@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Tope de longitud (en chars) de una etiqueta de aplicación. Un proceso local
@@ -136,7 +136,7 @@ impl AppCache {
     }
 
     /// Conserva solo los tgids vistos en el último drenado (evita crecer sin límite).
-    pub fn retain(&mut self, live: &[u32]) {
+    pub fn retain(&mut self, live: &HashSet<u32>) {
         self.map.retain(|k, _| live.contains(k));
     }
 }
@@ -337,7 +337,7 @@ mod tests {
         std::fs::remove_dir_all(d.path().join("20")).unwrap();
         assert_eq!(cache.get(d.path(), 20, || None), "kate");
         // retain solo conserva los tgids vivos del último drenado
-        cache.retain(&[99]);
+        cache.retain(&HashSet::from([99]));
         assert_eq!(cache.get(d.path(), 20, || None), "(desconocido)"); // ya sin /proc ni caché
     }
 }

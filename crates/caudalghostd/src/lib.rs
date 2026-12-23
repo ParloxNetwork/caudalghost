@@ -10,11 +10,13 @@ pub mod btf;
 pub mod collector;
 pub mod daemon;
 pub mod ebpf;
+pub mod interno;
 pub mod live;
 pub mod notify;
 pub mod preflight;
 pub mod resolve;
 pub mod rollup;
+pub mod sensor;
 pub mod storage;
 pub mod tramos;
 
@@ -44,6 +46,9 @@ pub struct Opts {
     /// Desactiva eBPF (modo solo-interfaz)
     #[arg(long)]
     pub no_ebpf: bool,
+    /// Cuenta también lo que no sale del equipo (solo para scripts/probar-sensor.py)
+    #[arg(long, hide = true)]
+    pub contar_interno: bool,
     /// No conceder acceso al socket por UID a los usuarios con sesión activa;
     /// el socket queda solo bajo el grupo `caudalghost` (que el admin concede).
     /// Recomendado en la edición SERVIDOR multiusuario para no exponer los flujos
@@ -79,14 +84,14 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
     let conn = storage::open_or_recover(&db_path)?;
     let ring = Arc::new(Mutex::new(LiveRing::new(3600)));
 
-    let mut engine = if opts.no_ebpf {
+    let mut sensor = if opts.no_ebpf {
         eprintln!("caudalghostd: eBPF desactivado por --no-ebpf (modo solo-interfaz)");
         None
     } else {
-        match ebpf::EbpfEngine::load() {
-            Ok(e) => {
+        match sensor::Sensor::arrancar(opts.contar_interno) {
+            Ok(s) => {
                 eprintln!("caudalghostd: eBPF activo (atribución por app)");
-                Some(e)
+                Some(s)
             }
             Err(e) => {
                 eprintln!(
@@ -97,7 +102,7 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
             }
         }
     };
-    let ebpf_active = engine.is_some();
+    let ebpf_active = sensor.is_some();
 
     // Enlaza el socket ANTES de señalar readiness, para que ningún cliente
     // corra una carrera contra un socket que aún no escucha.
@@ -160,14 +165,6 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
     notify::ready();
 
     let mut d = daemon::Daemon::new(conn, ring);
-    let mut cache = appmap::AppCache::default();
-    // Resolver DNS: solo útil con eBPF (sin flujos no hay nada que resolver).
-    // Inerte si systemd-resolved no está o falta privilegio → se usan IPs crudas.
-    let resolver = if ebpf_active {
-        Some(resolve::ResolvedResolver::start())
-    } else {
-        None
-    };
 
     // Watchdog opcional: latido a la mitad de WatchdogSec si systemd lo activó.
     let wd_interval = notify::watchdog_ping_interval();
@@ -176,42 +173,19 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
     let acl_every = Duration::from_secs(5);
     let mut last_acl = std::time::Instant::now();
 
-    let mut tick_n: u64 = 0;
     while !stop.load(Ordering::Relaxed) {
         match collector::read_counters(&opts.sysfs) {
-            Ok(counters) => d.tick(counters, api::epoch_now())?,
-            Err(e) => eprintln!("caudalghostd: error leyendo sysfs: {e}"),
-        }
-        tick_n += 1;
-        // Sensor: en un tick se cambia de mapa y en el siguiente, cuando ya nadie escribe
-        // en el anterior, se lee y se vacía.
-        if !tick_n.is_multiple_of(2) {
-            if let Some(Err(e)) = engine.as_mut().map(|eng| eng.cambiar_turno()) {
-                eprintln!("caudalghostd: el sensor no pudo cambiar de mapa: {e}");
-            }
-        } else {
-            if let Some(eng) = engine.as_mut() {
-                match eng.drain() {
-                    Ok(drained) => {
-                        let live: Vec<u32> = drained.iter().map(|(k, _)| k.tgid).collect();
-                        let mut app = |tgid| {
-                            let proc = std::path::Path::new("/proc");
-                            cache.get(proc, tgid, || eng.nombre(tgid))
-                        };
-                        let apps = ebpf::aggregate_by_app(&drained, &mut app);
-                        let flows = ebpf::aggregate_by_app_remote(&drained, &mut app, &mut |k| {
-                            match resolver.as_ref() {
-                                Some(r) => ebpf::host_label_with(k, r),
-                                None => ebpf::flow_host_label(k),
-                            }
-                        });
-                        cache.retain(&live);
-                        d.ingest_apps(apps);
-                        d.ingest_flows(flows);
-                    }
-                    Err(e) => eprintln!("caudalghostd: error drenando eBPF: {e}"),
+            Ok(counters) => {
+                let ifaces: Vec<&str> = counters.iter().map(|c| c.iface.as_str()).collect();
+                let leido = sensor.as_mut().map(|s| s.paso(&opts.sysfs, &ifaces));
+                d.tick(counters, api::epoch_now())?;
+                match leido {
+                    Some(Ok(Some(reparto))) => d.ingerir(reparto),
+                    Some(Err(e)) => eprintln!("caudalghostd: error leyendo el sensor: {e:#}"),
+                    Some(Ok(None)) | None => {}
                 }
             }
+            Err(e) => eprintln!("caudalghostd: error leyendo sysfs: {e}"),
         }
         // Latido del watchdog si toca.
         if let Some(iv) = wd_interval {
@@ -244,6 +218,11 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_secs(opts.interval_secs));
     }
     notify::stopping(); // STOPPING=1 antes del flush final
+    match sensor.as_mut().map(|s| s.ultimo()) {
+        Some(Ok(reparto)) => d.ingerir(reparto),
+        Some(Err(e)) => eprintln!("caudalghostd: error leyendo el sensor al apagar: {e:#}"),
+        None => {}
+    }
     d.flush_pending()?; // no perder el minuto en curso al apagar
     let _ = std::fs::remove_file(&socket_path);
     Ok(())

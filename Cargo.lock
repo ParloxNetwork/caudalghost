@@ -360,6 +360,8 @@ dependencies = [
  "caudalghost-core",
  "caudalghost-ebpf-common",
  "clap",
+ "if-addrs",
+ "libc",
  "posix-acl",
  "rusqlite",
  "sd-notify",

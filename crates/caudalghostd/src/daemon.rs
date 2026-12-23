@@ -44,6 +44,12 @@ impl Daemon {
         &self.conn
     }
 
+    /// Recibe lo que leyó el sensor.
+    pub fn ingerir(&mut self, r: crate::sensor::Reparto) {
+        self.ingest_apps(r.apps);
+        self.ingest_flows(r.hosts);
+    }
+
     /// Recibe los deltas por-app de un drenado eBPF: acumula para el minuto
     /// y los deja pendientes para el próximo Sample del ring.
     pub fn ingest_apps(&mut self, apps: Vec<AppDelta>) {
