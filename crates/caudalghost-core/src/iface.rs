@@ -96,6 +96,11 @@ impl Clases {
             .unwrap_or_else(|| Clase::por_nombre(iface))
     }
 
+    /// Todas las conocidas, con su clase.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Clase)> {
+        self.0.iter().map(|(iface, clase)| (iface.as_str(), *clase))
+    }
+
     /// De las interfaces dadas, las que suman en el total: las físicas. Si la máquina no
     /// tiene ninguna (p. ej. un contenedor, donde `eth0` es un veth), todas menos el
     /// loopback.

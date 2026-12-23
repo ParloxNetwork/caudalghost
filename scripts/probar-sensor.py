@@ -352,7 +352,7 @@ class Daemon:
 
     def __exit__(self, *_):
         self.proceso.terminate()
-        self.proceso.wait(10)
+        self.proceso.wait(60)
         self.registro.seek(0)
         claves = ("aviso", "no pud", "no caben", "error")
         avisos = [l for l in self.registro if any(c in l for c in claves)]

@@ -8,17 +8,20 @@ pub mod api;
 pub mod appmap;
 pub mod btf;
 pub mod collector;
+pub mod consulta;
 pub mod daemon;
 pub mod ebpf;
 pub mod interno;
 pub mod live;
 pub mod notify;
+pub mod pendiente;
 pub mod preflight;
 pub mod resolve;
 pub mod rollup;
 pub mod sensor;
 pub mod storage;
 pub mod tramos;
+pub mod unica;
 
 use clap::Parser;
 use live::LiveRing;
@@ -81,8 +84,11 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
         eprintln!("caudalghostd: aviso de requisitos — {w}");
     }
 
-    let conn = storage::open_or_recover(&db_path)?;
+    // Antes de tocar nada: hasta que el proceso termine, la base es de este daemon.
+    let _reserva = unica::reservar(&db_path)?;
     let ring = Arc::new(Mutex::new(LiveRing::new(3600)));
+    let pendiente = Arc::new(Mutex::new(pendiente::Pendiente::default()));
+    let mut d = daemon::Daemon::abrir(&db_path, ring.clone(), pendiente.clone())?;
 
     let mut sensor = if opts.no_ebpf {
         eprintln!("caudalghostd: eBPF desactivado por --no-ebpf (modo solo-interfaz)");
@@ -140,10 +146,14 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
         acl_failing = true;
     }
     {
-        let ring = ring.clone();
-        let db = db_path.to_string_lossy().into_owned();
+        let estado = api::Estado {
+            ring,
+            pendiente,
+            db: db_path.clone(),
+            ebpf: ebpf_active,
+        };
         std::thread::spawn(move || {
-            if let Err(e) = api::serve(listener, ring, db, ebpf_active) {
+            if let Err(e) = api::serve(listener, estado) {
                 eprintln!("caudalghostd: servidor API caído: {e}");
             }
         });
@@ -164,8 +174,6 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
     // systemd: base abierta + eBPF intentado + socket escuchando → READY=1.
     notify::ready();
 
-    let mut d = daemon::Daemon::new(conn, ring);
-
     // Watchdog opcional: latido a la mitad de WatchdogSec si systemd lo activó.
     let wd_interval = notify::watchdog_ping_interval();
     let mut last_wd = std::time::Instant::now();
@@ -178,7 +186,7 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
             Ok(counters) => {
                 let ifaces: Vec<&str> = counters.iter().map(|c| c.iface.as_str()).collect();
                 let leido = sensor.as_mut().map(|s| s.paso(&opts.sysfs, &ifaces));
-                d.tick(counters, api::epoch_now())?;
+                d.tick(counters, api::epoch_now());
                 match leido {
                     Some(Ok(Some(reparto))) => d.ingerir(reparto),
                     Some(Err(e)) => eprintln!("caudalghostd: error leyendo el sensor: {e:#}"),
@@ -223,7 +231,7 @@ pub fn run(opts: Opts) -> anyhow::Result<()> {
         Some(Err(e)) => eprintln!("caudalghostd: error leyendo el sensor al apagar: {e:#}"),
         None => {}
     }
-    d.flush_pending()?; // no perder el minuto en curso al apagar
+    d.terminar()?; // no perder el minuto en curso al apagar
     let _ = std::fs::remove_file(&socket_path);
     Ok(())
 }

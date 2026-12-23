@@ -1,219 +1,130 @@
-use crate::storage::{Family, APP_FAMILY, IFACE_FAMILY, REMOTE_CAPAS};
-use crate::tramos::Capas;
-use rusqlite::{params, Connection, OptionalExtension};
+//! Mantenimiento de la base: agrega minutos en horas y horas en días, y poda lo que pasa de
+//! su retención.
+
+use crate::storage::{
+    leer_marcas, meta_get, meta_set, poner_hosts, APP_FAMILY, IFACE_FAMILY, REMOTE_CAPAS,
+};
+use crate::tramos::{piso, Capas, Nivel, DIA};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 
-/// Tope de hosts por (cubo, app) al rolar la familia app_remote (spec §3.4).
-const REMOTE_TOP_N: usize = 50;
+/// Para borrar hay que fiarse de la hora: se piden seis horas registradas en el último mes.
+const MINUTOS_CREIBLES: i64 = 6 * 60;
+const VENTANA_CREIBLE: i64 = 30 * DIA;
 
-/// Acumulador de tráfico por (app, remote) dentro de un cubo.
-type RemoteAcc = HashMap<(String, String), (u64, u64)>;
-
-pub fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
-    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-        .optional()
-}
-
-pub fn meta_set(conn: &Connection, key: &str, value: i64) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![key, value],
-    )?;
+/// Mantenimiento periódico.
+///
+/// Cada cubo (una hora, un día) se agrega UNA vez, cuando termina, y la marca de su capa pasa
+/// a decirlo en la misma transacción. Las marcas nunca retroceden: lo que llegue después para
+/// un cubo ya agregado lo suma quien guarda (`storage::preparar`). Así da igual que el reloj
+/// salte, que el daemon muera a mitad o que la base esté ocupada un rato.
+///
+/// El orden importa: los días salen de las horas, y solo se borra lo que ya está agregado.
+pub fn maintain(conn: &Connection, now: i64) -> rusqlite::Result<()> {
+    for fam in [&IFACE_FAMILY, &APP_FAMILY] {
+        let dim = fam.dim;
+        for n in fam.capas.niveles() {
+            agregar(conn, &n, now, |tx, desde, hasta| {
+                let Nivel { de, a, gran, .. } = n;
+                // REPLACE y no suma: si una versión anterior dejó algo en estos cubos, los
+                // minutos mandan.
+                tx.execute(
+                    &format!(
+                        "INSERT OR REPLACE INTO {a} (ts, {dim}, rx, tx)
+                         SELECT (ts / {gran}) * {gran} AS cubo, {dim}, SUM(rx), SUM(tx)
+                           FROM {de} WHERE ts >= ?1 AND ts < ?2 GROUP BY cubo, {dim}"
+                    ),
+                    params![desde, hasta],
+                )?;
+                Ok(())
+            })?;
+        }
+    }
+    for n in REMOTE_CAPAS.niveles() {
+        agregar(conn, &n, now, |tx, desde, hasta| {
+            agregar_hosts(tx, &n, desde, hasta)
+        })?;
+    }
+    for capas in [&IFACE_FAMILY.capas, &APP_FAMILY.capas, &REMOTE_CAPAS] {
+        podar(conn, capas, now)?;
+    }
     Ok(())
 }
 
-/// Punto de entrada único para el mantenimiento periódico de la base de datos.
-///
-/// El orden es obligatorio e irrompible, y se aplica a **cada familia** por separado:
-///   1. `rollup_hours(fam)`: agrega `fam.minute` → `fam.hour`.
-///   2. `rollup_days(fam)`: lee `fam.hour` (que el paso anterior acaba de completar).
-///      Si se invocara antes, las horas del hueco de un apagón aún no existirían
-///      y el watermark de días avanzaría de todas formas, dejando esos días incompletos
-///      para siempre.
-///   3. `prune(fam)`: borra solo después de que los rollups ya han agregado todo lo
-///      necesario. Ejecutar prune primero podría borrar minutos/horas aún no rolados
-///      tras un apagón largo, causando pérdida silenciosa de datos.
-///
-/// Nota de diseño: los minutos fuera de retención tras un apagón ultra-largo (> 90 días)
-/// no se recuperan. Esta es una decisión consciente; el histórico de días (`day_*`)
-/// nunca se poda y conserva el resumen.
-pub fn maintain(conn: &Connection, now: i64) -> rusqlite::Result<()> {
-    for fam in [&IFACE_FAMILY, &APP_FAMILY] {
-        rollup_hours(conn, fam, now)?;
-        rollup_days(conn, fam, now)?;
-        prune(conn, &fam.capas(), now)?;
-    }
-    // Familia app_remote: dimensión compuesta (app, remote) con top-N reaplicado;
-    // mismo orden obligatorio horas→días→poda. Retención desacoplada (7 d / 90 d / ∞).
-    rollup_app_remote_hours(conn, now)?;
-    rollup_app_remote_days(conn, now)?;
-    prune(conn, &REMOTE_CAPAS, now)
-}
-
-fn rollup_app_remote_hours(conn: &Connection, now: i64) -> rusqlite::Result<()> {
-    rollup_app_remote_level(
-        conn,
-        now,
-        "minute_app_remote",
-        "hour_app_remote",
-        3_600,
-        "hour_watermark_app_remote",
-    )
-}
-
-fn rollup_app_remote_days(conn: &Connection, now: i64) -> rusqlite::Result<()> {
-    rollup_app_remote_level(
-        conn,
-        now,
-        "hour_app_remote",
-        "day_app_remote",
-        86_400,
-        "day_watermark_app_remote",
-    )
-}
-
-/// Agrega `src` → `dst` por cubo `bucket`, reaplicando top-N por (cubo, app).
-/// Reconstruye cada cubo afectado con DELETE+INSERT (idempotente con watermark).
-fn rollup_app_remote_level(
+/// Agrega los cubos que hayan terminado desde la última vez y mueve la marca, todo o nada.
+fn agregar(
     conn: &Connection,
+    nivel: &Nivel,
     now: i64,
-    src: &str,
-    dst: &str,
-    bucket: i64,
-    wm_key: &str,
+    copiar: impl Fn(&Transaction, i64, i64) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<()> {
-    let floor = now - now.rem_euclid(bucket);
-    let wm = meta_get(conn, wm_key)?.unwrap_or(0);
-    let wm_floor = wm - wm.rem_euclid(bucket);
-    let sql = format!(
-        "SELECT (ts/{bucket})*{bucket} AS b, app, remote, SUM(rx), SUM(tx)
-           FROM {src} WHERE ts >= ?1 AND ts < ?2 GROUP BY b, app, remote"
-    );
-    let mut by_bucket: HashMap<i64, RemoteAcc> = HashMap::new();
-    {
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![wm_floor, floor], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)? as u64,
-                r.get::<_, i64>(4)? as u64,
-            ))
-        })?;
-        for row in rows {
-            let (b, app, remote, rx, tx) = row?;
-            let e = by_bucket
-                .entry(b)
-                .or_default()
-                .entry((app, remote))
-                .or_default();
-            e.0 += rx;
-            e.1 += tx;
-        }
+    let hasta = piso(now, nivel.gran);
+    let desde = meta_get(conn, nivel.marca)?.unwrap_or(0);
+    if hasta <= desde {
+        return Ok(());
     }
-    let txn = conn.unchecked_transaction()?;
-    for (b, acc) in by_bucket {
-        txn.execute(&format!("DELETE FROM {dst} WHERE ts = ?1"), params![b])?;
-        let capped = crate::storage::apply_top_n(acc, REMOTE_TOP_N);
-        {
-            // Upsert idempotente (igual que el nivel minuto, storage.rs): aunque
-            // `apply_top_n` ya garantiza claves (app, remote) únicas por cubo, el
-            // ON CONFLICT es defensa en profundidad — funde dentro del lote en vez
-            // de violar la PK. Es la asimetría que causaba el crash-loop: aquí era
-            // el único INSERT plano de la familia app_remote.
-            let mut ins = txn.prepare_cached(&format!(
-                "INSERT INTO {dst} (ts, app, remote, rx, tx) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(ts, app, remote) DO UPDATE SET
-                   rx = {dst}.rx + excluded.rx,
-                   tx = {dst}.tx + excluded.tx"
-            ))?;
-            for (app, remote, rx, tx) in capped {
-                ins.execute(params![b, app, remote, rx, tx])?;
-            }
-        }
-    }
-    txn.commit()?;
-    meta_set(conn, wm_key, floor)
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    copiar(&tx, desde, hasta)?;
+    meta_set(&tx, nivel.marca, hasta)?;
+    tx.commit()
 }
 
-/// Agrega minutos completos a horas para la familia dada. Solo procesa desde el watermark,
-/// y nunca la hora en curso. REPLACE reconstruye la hora entera, así que
-/// re-correr desde un watermark viejo es seguro (idempotente).
-///
-/// Nota de diseño: el watermark se alinea al bucket (`(?1 / 3600) * 3600`)
-/// para que un minuto tardío dentro de la hora del watermark no se pierda
-/// al re-agregar con REPLACE.
-///
-/// Seguridad ante crash: si el proceso muere entre REPLACE e meta_set, el
-/// watermark queda en el valor anterior y la siguiente ejecución re-rola desde
-/// ahí; REPLACE reconstruye el resultado idéntico (idempotente).
-///
-/// Se invoca solo vía `maintain`.
-fn rollup_hours(conn: &Connection, fam: &Family, now: i64) -> rusqlite::Result<()> {
-    let hour_floor = now - now.rem_euclid(3_600);
-    let wm_key = format!("hour_watermark{}", fam.wm_suffix);
-    let wm = meta_get(conn, &wm_key)?.unwrap_or(0);
-    conn.execute(
-        &format!(
-            "INSERT OR REPLACE INTO {hour} (ts, {dim}, rx, tx)
-             SELECT h, {dim}, SUM(rx), SUM(tx) FROM (
-                SELECT (ts / 3600) * 3600 AS h, {dim}, rx, tx
-                  FROM {minute}
-                 WHERE ts >= (?1 / 3600) * 3600 AND ts < ?2
-             ) GROUP BY h, {dim}",
-            hour = fam.hour,
-            dim = fam.dim,
-            minute = fam.minute,
-        ),
-        params![wm, hour_floor],
-    )?;
-    meta_set(conn, &wm_key, hour_floor)
-}
-
-/// Agrega horas completas a días UTC para la familia dada. Misma mecánica de watermark.
-/// Lee de `fam.hour`, por lo que debe invocarse después de `rollup_hours`.
-///
-/// Se invoca solo vía `maintain`.
-fn rollup_days(conn: &Connection, fam: &Family, now: i64) -> rusqlite::Result<()> {
-    let day_floor = now - now.rem_euclid(86_400);
-    let wm_key = format!("day_watermark{}", fam.wm_suffix);
-    let wm = meta_get(conn, &wm_key)?.unwrap_or(0);
-    conn.execute(
-        &format!(
-            "INSERT OR REPLACE INTO {day} (ts, {dim}, rx, tx)
-             SELECT d, {dim}, SUM(rx), SUM(tx) FROM (
-                SELECT (ts / 86400) * 86400 AS d, {dim}, rx, tx
-                  FROM {hour}
-                 WHERE ts >= (?1 / 86400) * 86400 AND ts < ?2
-             ) GROUP BY d, {dim}",
-            day = fam.day,
-            dim = fam.dim,
-            hour = fam.hour,
-        ),
-        params![wm, day_floor],
-    )?;
-    meta_set(conn, &wm_key, day_floor)
+/// Como el resto, pero volviendo a aplicar el tope de hosts por app en cada cubo.
+fn agregar_hosts(tx: &Transaction, n: &Nivel, desde: i64, hasta: i64) -> rusqlite::Result<()> {
+    let Nivel { de, a, gran, .. } = n;
+    let mut stmt = tx.prepare(&format!(
+        "SELECT (ts / {gran}) * {gran} AS cubo, app, remote, SUM(rx), SUM(tx)
+           FROM {de} WHERE ts >= ?1 AND ts < ?2 GROUP BY cubo, app, remote ORDER BY cubo"
+    ))?;
+    let mut filas = stmt.query(params![desde, hasta])?;
+    let mut acc: HashMap<(String, String), (u64, u64)> = HashMap::new();
+    let mut actual = None;
+    while let Some(r) = filas.next()? {
+        let cubo: i64 = r.get(0)?;
+        if let Some(anterior) = actual.replace(cubo).filter(|c| *c != cubo) {
+            poner_hosts(tx, a, anterior, std::mem::take(&mut acc))?;
+        }
+        acc.insert((r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?));
+    }
+    match actual {
+        Some(ultimo) => poner_hosts(tx, a, ultimo, acc),
+        None => Ok(()),
+    }
 }
 
 /// Poda por retención. La tabla de días no se poda jamás (histórico indefinido).
-/// Debe invocarse después de los rollups para no borrar datos aún no agregados.
 ///
-/// Borra solo horas y días enteros (los límites son los de `Capas`, los mismos que usan
-/// las consultas): nunca queda una hora a medias que una consulta crea completa.
-///
-/// Se invoca solo vía `maintain`.
-fn prune(conn: &Connection, capas: &Capas, now: i64) -> rusqlite::Result<()> {
-    conn.execute(
-        &format!("DELETE FROM {} WHERE ts < ?1", capas.minuto),
-        [capas.minutos_desde(now)],
-    )?;
-    conn.execute(
-        &format!("DELETE FROM {} WHERE ts < ?1", capas.hora),
-        [capas.horas_desde(now)],
-    )?;
+/// Borra solo horas y días enteros (los límites son los de `Capas`, los mismos que usan las
+/// consultas), y nunca algo que no esté ya en la capa siguiente.
+fn podar(conn: &Connection, capas: &Capas, now: i64) -> rusqlite::Result<()> {
+    let marcas = leer_marcas(conn, capas)?;
+    for (tabla, hasta) in [
+        (capas.minuto, capas.minutos_desde(now).min(marcas.hora)),
+        (capas.hora, capas.horas_desde(now).min(marcas.dia)),
+    ] {
+        let sobra: bool = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {tabla} WHERE ts < ?1)"),
+            [hasta],
+            |r| r.get(0),
+        )?;
+        if sobra && hora_creible(conn, now)? {
+            conn.execute(&format!("DELETE FROM {tabla} WHERE ts < ?1"), [hasta])?;
+        }
+    }
     Ok(())
+}
+
+/// ¿Se puede borrar fiándose de esta hora? Si el reloj saltó al futuro (una pila agotada, un
+/// año mal puesto), todo el detalle parecería viejo. Con esa hora no habrá apenas nada
+/// registrado; con la buena, sí.
+fn hora_creible(conn: &Connection, now: i64) -> rusqlite::Result<bool> {
+    let minutos: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM
+           (SELECT DISTINCT ts FROM minute_iface WHERE ts > ?1 AND ts <= ?2 LIMIT ?3)",
+        params![now - VENTANA_CREIBLE, now, MINUTOS_CREIBLES],
+        |r| r.get(0),
+    )?;
+    Ok(minutos >= MINUTOS_CREIBLES)
 }
 
 #[cfg(test)]
@@ -226,6 +137,15 @@ mod tests {
         storage::open(Path::new(":memory:")).unwrap()
     }
 
+    fn suma(conn: &Connection, tabla: &str, donde: &str) -> (i64, i64) {
+        conn.query_row(
+            &format!("SELECT TOTAL(rx), TOTAL(tx) FROM {tabla} WHERE {donde}"),
+            [],
+            |r| Ok((r.get::<_, f64>(0)? as i64, r.get::<_, f64>(1)? as i64)),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn rollup_app_remote_agrega_y_reaplica_top_n() {
         let conn = mem();
@@ -235,7 +155,7 @@ mod tests {
              INSERT INTO minute_app_remote VALUES (60,'ff','fastly.net',1,0);",
         )
         .unwrap();
-        rollup_app_remote_hours(&conn, 3700).unwrap(); // hora 0 completa
+        maintain(&conn, 3700).unwrap(); // hora 0 completa
         let (rx, tx): (i64, i64) = conn
             .query_row(
                 "SELECT rx, tx FROM hour_app_remote WHERE ts=0 AND app='ff' AND remote='github.com'",
@@ -247,11 +167,11 @@ mod tests {
     }
 
     /// Inserta en `minute_app_remote` una fila `"(otros)"` preexistente + más de
-    /// REMOTE_TOP_N hosts reales para la misma app, dentro del mismo cubo de hora.
+    /// storage::HOSTS_POR_APP hosts reales para la misma app, dentro del mismo cubo de hora.
     fn siembra_minuto_con_otros(conn: &rusqlite::Connection) {
         let mut sql =
             String::from("INSERT INTO minute_app_remote VALUES (60,'ff','(otros)',9999,999);");
-        for i in 0..(REMOTE_TOP_N as u64 + 10) {
+        for i in 0..(storage::HOSTS_POR_APP as u64 + 10) {
             sql.push_str(&format!(
                 "INSERT INTO minute_app_remote VALUES (60,'ff','h{i}.com',{},0);",
                 100 + i
@@ -268,7 +188,7 @@ mod tests {
     fn rollup_app_remote_horas_no_peta_con_otros_preexistente() {
         let conn = mem();
         siembra_minuto_con_otros(&conn);
-        rollup_app_remote_hours(&conn, 3700).unwrap(); // antes: Err(UNIQUE constraint failed)
+        maintain(&conn, 3700).unwrap(); // antes: Err(UNIQUE constraint failed)
         let n_otros: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM hour_app_remote WHERE ts=0 AND app='ff' AND remote='(otros)'",
@@ -284,7 +204,11 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(total as usize, REMOTE_TOP_N + 1, "top-N reales + 1 (otros)");
+        assert_eq!(
+            total as usize,
+            storage::HOSTS_POR_APP + 1,
+            "top-N reales + 1 (otros)"
+        );
     }
 
     /// REGRESIÓN del crash-loop, nivel DÍA y end-to-end: tras limpiar las horas en
@@ -318,7 +242,7 @@ mod tests {
              INSERT INTO minute_iface VALUES (3660, 'eth0', 999, 99);",
         )
         .unwrap();
-        rollup_hours(&conn, &IFACE_FAMILY, 3_700).unwrap(); // hora en curso = [3600, 7200)
+        maintain(&conn, 3_700).unwrap(); // hora en curso = [3600, 7200)
         let (rx, tx): (i64, i64) = conn
             .query_row(
                 "SELECT rx, tx FROM hour_iface WHERE ts=0 AND iface='eth0'",
@@ -334,24 +258,116 @@ mod tests {
     }
 
     #[test]
-    fn watermark_evita_reagregar_y_cubre_huecos() {
+    fn cada_hora_se_agrega_una_vez_y_la_marca_no_retrocede() {
         let conn = mem();
-        conn.execute_batch("INSERT INTO minute_iface VALUES (60, 'eth0', 100, 10);")
+        conn.execute_batch(
+            "INSERT INTO minute_iface VALUES (60, 'eth0', 100, 10);
+             INSERT INTO minute_app_remote VALUES (60, 'ff', 'a.com', 100, 10);
+             INSERT INTO minute_iface VALUES (18060, 'eth0', 7, 1);
+             INSERT INTO minute_app_remote VALUES (18060, 'ff', 'a.com', 7, 1);",
+        )
+        .unwrap();
+        maintain(&conn, 6 * 3_600 + 5).unwrap(); // el reloj va cuatro horas adelantado
+        assert_eq!(meta_get(&conn, "hour_watermark").unwrap(), Some(6 * 3_600));
+        // Se corrige la hora, y los minutos de la hora 0 ya se podaron: nada se rehace con lo
+        // que quede.
+        conn.execute_batch(
+            "DELETE FROM minute_iface WHERE ts = 60; DELETE FROM minute_app_remote WHERE ts = 60;",
+        )
+        .unwrap();
+        for now in [2 * 3_600 + 5, 3 * 3_600 + 5, 6 * 3_600 + 50] {
+            maintain(&conn, now).unwrap();
+            for marca in ["hour_watermark", "hour_watermark_app_remote"] {
+                assert_eq!(meta_get(&conn, marca).unwrap(), Some(6 * 3_600));
+            }
+            assert_eq!(suma(&conn, "hour_iface", "1"), (107, 11));
+            assert_eq!(suma(&conn, "hour_app_remote", "1"), (107, 11));
+        }
+    }
+
+    #[test]
+    fn lo_que_dejo_una_version_anterior_en_el_futuro_no_se_suma_dos_veces() {
+        // Hasta la 0.8.4 las marcas retrocedían con el reloj: puede haber horas ya
+        // agregadas más allá de la marca.
+        let conn = mem();
+        conn.execute_batch(
+            "INSERT INTO minute_iface VALUES (3660, 'eth0', 5, 1);
+             INSERT INTO hour_iface VALUES (3600, 'eth0', 5, 1);
+             INSERT INTO minute_app_remote VALUES (3660, 'ff', 'a.com', 5, 1);
+             INSERT INTO hour_app_remote VALUES (3600, 'ff', 'a.com', 5, 1);",
+        )
+        .unwrap();
+        maintain(&conn, 7_205).unwrap();
+        assert_eq!(suma(&conn, "hour_iface", "1"), (5, 1));
+        assert_eq!(suma(&conn, "hour_app_remote", "1"), (5, 1));
+    }
+
+    #[test]
+    fn si_algo_falla_a_mitad_no_queda_a_medias() {
+        let conn = mem();
+        conn.execute_batch(
+            "INSERT INTO minute_iface VALUES (60, 'eth0', 100, 10);
+             CREATE TRIGGER falla BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        )
+        .unwrap();
+        assert!(maintain(&conn, 7_205).is_err());
+        assert_eq!(
+            suma(&conn, "hour_iface", "1"),
+            (0, 0),
+            "ni la hora ni la marca"
+        );
+        conn.execute_batch("DROP TRIGGER falla;").unwrap();
+        maintain(&conn, 7_205).unwrap();
+        assert_eq!(suma(&conn, "hour_iface", "1"), (100, 10));
+    }
+
+    /// Lo que hace falta registrar justo antes de `now` para fiarse de esa hora.
+    fn registrar_lo_creible(conn: &Connection, now: i64) {
+        for i in 1..=MINUTOS_CREIBLES {
+            conn.execute(
+                "INSERT INTO minute_iface VALUES (?1, 'eth0', 1, 0)",
+                [piso(now, 60) - i * 60],
+            )
             .unwrap();
-        rollup_hours(&conn, &IFACE_FAMILY, 3_700).unwrap();
-        assert_eq!(meta_get(&conn, "hour_watermark").unwrap(), Some(3_600));
-        // Llega un minuto tardío de una hora ya rolada (daemon estuvo apagado):
-        // al reprocesar desde un watermark anterior manual, el REPLACE lo absorbe.
-        conn.execute_batch("INSERT INTO minute_iface VALUES (120, 'eth0', 7, 3);")
-            .unwrap();
-        meta_set(&conn, "hour_watermark", 0).unwrap();
-        rollup_hours(&conn, &IFACE_FAMILY, 3_700).unwrap();
-        let (rx, tx): (i64, i64) = conn
-            .query_row("SELECT rx, tx FROM hour_iface WHERE ts=0", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .unwrap();
-        assert_eq!((rx, tx), (107, 13));
+        }
+    }
+
+    #[test]
+    fn un_salto_del_reloj_al_futuro_no_borra_el_historico() {
+        let conn = mem();
+        let hoy = 1_000 * DIA + 10 * 3_600;
+        registrar_lo_creible(&conn, hoy);
+        maintain(&conn, hoy).unwrap();
+        let futuro = hoy + 3_000 * DIA; // alguien puso mal el año
+        maintain(&conn, futuro).unwrap();
+        assert_eq!(suma(&conn, "minute_iface", "1").0, MINUTOS_CREIBLES);
+        // De vuelta a la hora buena, todo sigue ahí.
+        maintain(&conn, hoy + 600).unwrap();
+        assert_eq!(suma(&conn, "minute_iface", "1").0, MINUTOS_CREIBLES);
+        // Si de verdad se usa el equipo en esa otra fecha, se da por buena.
+        registrar_lo_creible(&conn, futuro);
+        maintain(&conn, futuro).unwrap();
+        assert_eq!(suma(&conn, "minute_iface", "1").0, MINUTOS_CREIBLES);
+        assert_eq!(suma(&conn, "day_iface", "1").0, MINUTOS_CREIBLES);
+    }
+
+    #[test]
+    fn nunca_se_poda_lo_que_no_esta_en_la_capa_siguiente() {
+        let conn = mem();
+        let now = 1_000 * DIA;
+        registrar_lo_creible(&conn, now);
+        conn.execute_batch(
+            "INSERT INTO minute_iface VALUES (60, 'viejo', 5, 5);
+             INSERT INTO hour_iface VALUES (86400, 'viejo', 7, 7);",
+        )
+        .unwrap();
+        podar(&conn, &IFACE_FAMILY.capas, now).unwrap(); // sin agregar antes
+        assert_eq!(suma(&conn, "minute_iface", "iface = 'viejo'"), (5, 5));
+        assert_eq!(suma(&conn, "hour_iface", "iface = 'viejo'"), (7, 7));
+        maintain(&conn, now).unwrap();
+        assert_eq!(suma(&conn, "minute_iface", "iface = 'viejo'"), (0, 0));
+        assert_eq!(suma(&conn, "hour_iface", "iface = 'viejo'"), (0, 0));
+        assert_eq!(suma(&conn, "day_iface", "iface = 'viejo'"), (12, 12));
     }
 
     #[test]
@@ -362,7 +378,7 @@ mod tests {
              INSERT INTO hour_iface VALUES (3600, 'eth0', 20, 2);",
         )
         .unwrap();
-        rollup_days(&conn, &IFACE_FAMILY, 90_000).unwrap(); // día en curso = [86400, 172800)
+        maintain(&conn, 90_000).unwrap(); // día en curso = [86400, 172800)
         let (rx, tx): (i64, i64) = conn
             .query_row("SELECT rx, tx FROM day_iface WHERE ts=0", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -372,29 +388,26 @@ mod tests {
     }
 
     #[test]
-    fn prune_borra_segun_retencion() {
+    fn la_poda_respeta_la_retencion_de_cada_capa() {
         let conn = mem();
-        let now = 1_000 * 86_400; // día 1000
-        conn.execute_batch(&format!(
-            "INSERT INTO minute_iface VALUES ({}, 'e', 1, 1);
-             INSERT INTO minute_iface VALUES ({}, 'e', 1, 1);
-             INSERT INTO hour_iface VALUES (0, 'e', 1, 1);
-             INSERT INTO day_iface VALUES (0, 'e', 1, 1);",
-            now - storage::MINUTE_RETENTION_SECS - 60, // viejo → fuera
-            now - 60,                                  // reciente → queda
-        ))
-        .unwrap();
-        prune(&conn, &IFACE_FAMILY.capas(), now).unwrap();
-        let m: i64 = conn
-            .query_row("SELECT COUNT(*) FROM minute_iface", [], |r| r.get(0))
+        let now = 1_000 * DIA;
+        registrar_lo_creible(&conn, now);
+        for dias in [1, 6, 8, 89, 91, 729, 731] {
+            conn.execute_batch(&format!(
+                "INSERT INTO minute_iface VALUES ({ts}, 'e', 1, 1);
+                 INSERT INTO minute_app_remote VALUES ({ts}, 'a', 'h', 1, 1);",
+                ts = now - dias * DIA
+            ))
             .unwrap();
-        let h: i64 = conn
-            .query_row("SELECT COUNT(*) FROM hour_iface", [], |r| r.get(0))
-            .unwrap();
-        let d: i64 = conn
-            .query_row("SELECT COUNT(*) FROM day_iface", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!((m, h, d), (1, 0, 1)); // day jamás se poda
+        }
+        maintain(&conn, now).unwrap();
+        let quedan = |tabla| suma(&conn, tabla, "tx = 1 OR tx > 1").1;
+        assert_eq!(quedan("minute_iface"), 4, "90 días");
+        assert_eq!(quedan("hour_iface"), 6, "2 años");
+        assert_eq!(quedan("day_iface"), 7, "para siempre");
+        assert_eq!(quedan("minute_app_remote"), 2, "7 días");
+        assert_eq!(quedan("hour_app_remote"), 4, "90 días");
+        assert_eq!(quedan("day_app_remote"), 7, "para siempre");
     }
 
     #[test]

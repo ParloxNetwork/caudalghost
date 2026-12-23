@@ -361,6 +361,7 @@ dependencies = [
  "caudalghost-ebpf-common",
  "clap",
  "if-addrs",
+ "jiff",
  "libc",
  "posix-acl",
  "rusqlite",

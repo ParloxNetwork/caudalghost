@@ -7,8 +7,8 @@
 //! - La posición de un corte depende **solo del corte**, no del rango. Por eso dos
 //!   rangos seguidos (`[a, b)` y `[b, c)`) suman exactamente lo mismo que `[a, c)`.
 
-const HORA: i64 = 3_600;
-const DIA: i64 = 86_400;
+pub const HORA: i64 = 3_600;
+pub const DIA: i64 = 86_400;
 
 /// Tablas de una familia y cuánto conserva cada nivel (el día se guarda para siempre).
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +18,28 @@ pub struct Capas {
     pub dia: &'static str,
     pub ret_minuto: i64,
     pub ret_hora: i64,
+    /// Dónde se guardan sus `Marcas` (claves de la tabla `meta`).
+    pub marca_hora: &'static str,
+    pub marca_dia: &'static str,
+}
+
+/// Hasta dónde está agregada cada capa: antes de `hora`, la tabla de horas está completa;
+/// antes de `dia`, la de días. Es lo único que lo dice de verdad: el reloj puede saltar, y la
+/// agregación, retrasarse.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marcas {
+    pub hora: i64,
+    pub dia: i64,
+}
+
+/// Un paso de la agregación: los cubos de `gran` segundos de `a` salen de sumar `de`.
+#[derive(Debug, Clone, Copy)]
+pub struct Nivel {
+    pub de: &'static str,
+    pub a: &'static str,
+    pub gran: i64,
+    /// Dónde se anota hasta dónde se ha llegado.
+    pub marca: &'static str,
 }
 
 /// Trozo `[desde, hasta)` de un rango, servido por una tabla.
@@ -31,7 +53,7 @@ pub struct Tramo {
 }
 
 /// Baja `t` al múltiplo de `g` anterior.
-fn piso(t: i64, g: i64) -> i64 {
+pub fn piso(t: i64, g: i64) -> i64 {
     t - t.rem_euclid(g)
 }
 
@@ -41,6 +63,24 @@ fn cercano(t: i64, g: i64) -> i64 {
 }
 
 impl Capas {
+    /// Los dos pasos de la agregación, en el orden en que hay que darlos.
+    pub fn niveles(&self) -> [Nivel; 2] {
+        [
+            Nivel {
+                de: self.minuto,
+                a: self.hora,
+                gran: HORA,
+                marca: self.marca_hora,
+            },
+            Nivel {
+                de: self.hora,
+                a: self.dia,
+                gran: DIA,
+                marca: self.marca_dia,
+            },
+        ]
+    }
+
     /// Primer instante con minutos guardados. Cae en hora exacta: así la hora que
     /// queda partida por la retención conserva TODOS sus minutos.
     pub fn minutos_desde(&self, now: i64) -> i64 {
@@ -65,39 +105,37 @@ impl Capas {
     }
 
     /// Reparte `[start, end)` en tramos contiguos, de la capa más gruesa a la más fina.
-    pub fn repartir(&self, start: i64, end: i64, now: i64) -> Vec<Tramo> {
+    pub fn repartir(&self, start: i64, end: i64, now: i64, marcas: Marcas) -> Vec<Tramo> {
         let (a, b) = (self.corte(start, now), self.corte(end, now));
         if start >= end || a >= b {
             return Vec::new();
         }
-        let minuto = |desde| (self.minuto, 60, desde, b);
-        let tramos = if a >= self.minutos_desde(now) {
-            vec![minuto(a)]
+        // Cada capa llega hasta donde está completa, y la siguiente, más fina, continúa
+        // desde ese mismo punto. Eso lo dice la marca, no el reloj.
+        let fin_hora = if a >= self.minutos_desde(now) {
+            a // aún hay minutos de todo el rango: es lo más exacto
         } else {
-            // La hora y el día en curso aún no están agregados: hasta ahí llega cada
-            // capa, y la siguiente, más fina, continúa desde ese mismo punto.
-            let fin_hora = piso(b.min(now), HORA);
-            if a >= self.horas_desde(now) {
-                vec![(self.hora, HORA, a, fin_hora), minuto(fin_hora)]
-            } else {
-                let fin_dia = piso(fin_hora, DIA);
-                vec![
-                    (self.dia, DIA, a, fin_dia),
-                    (self.hora, HORA, fin_dia, fin_hora),
-                    minuto(fin_hora),
-                ]
-            }
+            piso(b, HORA).min(marcas.hora).max(a)
         };
-        tramos
-            .into_iter()
-            .filter(|(_, _, desde, hasta)| desde < hasta)
-            .map(|(tabla, gran, desde, hasta)| Tramo {
-                tabla,
-                gran,
-                desde,
-                hasta,
-            })
-            .collect()
+        let fin_dia = if a >= self.horas_desde(now) {
+            a
+        } else {
+            piso(fin_hora, DIA).min(marcas.dia).max(a)
+        };
+        [
+            (self.dia, DIA, a, fin_dia),
+            (self.hora, HORA, fin_dia, fin_hora),
+            (self.minuto, 60, fin_hora, b),
+        ]
+        .into_iter()
+        .filter(|(_, _, desde, hasta)| desde < hasta)
+        .map(|(tabla, gran, desde, hasta)| Tramo {
+            tabla,
+            gran,
+            desde,
+            hasta,
+        })
+        .collect()
     }
 }
 
@@ -128,9 +166,16 @@ mod tests {
         dia: "d",
         ret_minuto: 90 * DIA,
         ret_hora: 730 * DIA,
+        marca_hora: "mh",
+        marca_dia: "md",
     };
     /// 2026-06-10 15:23:41 UTC: ni hora ni día exactos.
     const NOW: i64 = 1_781_105_021;
+    /// Lo normal: agregado hasta la hora y el día en curso.
+    const AL_DIA: Marcas = Marcas {
+        hora: NOW / HORA * HORA,
+        dia: NOW / DIA * DIA,
+    };
 
     fn t(tabla: &'static str, gran: i64, desde: i64, hasta: i64) -> Tramo {
         Tramo {
@@ -156,7 +201,7 @@ mod tests {
     #[test]
     fn reciente_es_solo_minutos_y_exacto() {
         assert_eq!(
-            C.repartir(NOW - 3_601, NOW, NOW),
+            C.repartir(NOW - 3_601, NOW, NOW, AL_DIA),
             [t("m", 60, NOW - 3_601, NOW)]
         );
     }
@@ -166,7 +211,7 @@ mod tests {
         // La TUI lo pide cada segundo: debe leer pocos minutos (solo la hora en curso).
         let (dia, hora) = (piso(NOW, DIA), piso(NOW, HORA));
         assert_eq!(
-            C.repartir(0, i64::MAX, NOW),
+            C.repartir(0, i64::MAX, NOW, AL_DIA),
             [
                 t("d", DIA, 0, dia),
                 t("h", HORA, dia, hora),
@@ -177,8 +222,8 @@ mod tests {
 
     #[test]
     fn un_rango_vacio_o_invertido_no_tiene_tramos() {
-        assert!(C.repartir(NOW, NOW, NOW).is_empty());
-        assert!(C.repartir(NOW, NOW - 60, NOW).is_empty());
+        assert!(C.repartir(NOW, NOW, NOW, AL_DIA).is_empty());
+        assert!(C.repartir(NOW, NOW - 60, NOW, AL_DIA).is_empty());
     }
 
     #[test]
@@ -186,10 +231,10 @@ mod tests {
         // Día local de Ecuador (UTC-5) de hace casi tres años: va de las 05:00 UTC a las
         // 05:00 UTC del siguiente. Comparte 19 h con su mismo día UTC y 5 h con el otro.
         let dia_utc = piso(NOW - 1_000 * DIA, DIA);
-        let r = C.repartir(dia_utc + 5 * HORA, dia_utc + DIA + 5 * HORA, NOW);
+        let r = C.repartir(dia_utc + 5 * HORA, dia_utc + DIA + 5 * HORA, NOW, AL_DIA);
         assert_eq!(r, [t("d", DIA, dia_utc, dia_utc + DIA)]);
         // Y uno de Japón (UTC+9): va de las 15:00 UTC del anterior a las 15:00 UTC.
-        let r = C.repartir(dia_utc - 9 * HORA, dia_utc + 15 * HORA, NOW);
+        let r = C.repartir(dia_utc - 9 * HORA, dia_utc + 15 * HORA, NOW, AL_DIA);
         assert_eq!(r, [t("d", DIA, dia_utc, dia_utc + DIA)]);
     }
 
@@ -199,7 +244,7 @@ mod tests {
         for _ in 0..5_000 {
             let start = NOW - azar.hasta(1_200 * DIA);
             let end = start + 1 + azar.hasta(NOW + 3_600 - start);
-            let r = C.repartir(start, end, NOW);
+            let r = C.repartir(start, end, NOW, AL_DIA);
             for par in r.windows(2) {
                 assert_eq!(
                     par[0].hasta, par[1].desde,
@@ -251,10 +296,89 @@ mod tests {
                 b - 1 - azar.hasta(200 * DIA),
                 (b + 1 + azar.hasta(200 * DIA)).min(NOW),
             );
-            let fin_de_uno = C.repartir(a, b, NOW).last().map(|x| x.hasta);
-            let inicio_del_otro = C.repartir(b, c, NOW).first().map(|x| x.desde);
+            let fin_de_uno = C.repartir(a, b, NOW, AL_DIA).last().map(|x| x.hasta);
+            let inicio_del_otro = C.repartir(b, c, NOW, AL_DIA).first().map(|x| x.desde);
             if let (Some(x), Some(y)) = (fin_de_uno, inicio_del_otro) {
                 assert_eq!(x, y, "el corte {b} se movió: duplica o pierde datos");
+            }
+        }
+    }
+
+    #[test]
+    fn lo_que_no_esta_agregado_se_lee_de_la_capa_mas_fina() {
+        // La agregación va tres horas atrasada (la base estuvo ocupada) y el día de ayer no
+        // se ha cerrado: esas horas solo existen como minutos.
+        let (dia, hora) = (AL_DIA.dia - DIA, AL_DIA.hora - 3 * HORA);
+        assert_eq!(
+            C.repartir(0, NOW, NOW, Marcas { hora, dia }),
+            [
+                t("d", DIA, 0, dia),
+                t("h", HORA, dia, hora),
+                t("m", 60, hora, NOW)
+            ]
+        );
+        // Base nueva: todavía no hay nada agregado.
+        let inicio = NOW - 200 * DIA;
+        let r = C.repartir(inicio, NOW, NOW, Marcas::default());
+        assert_eq!(r, [t("m", 60, cercano(inicio, HORA), NOW)]);
+    }
+
+    #[test]
+    fn con_la_marca_en_el_futuro_las_capas_gruesas_valen_tambien_para_hoy() {
+        // El reloj estuvo adelantado y la marca se quedó allí. Desde entonces cada minuto se
+        // suma también a su hora y a su día al guardarlo, así que están completas; y de
+        // aquellos minutos puede que ya no quede nada.
+        let futuro = Marcas {
+            hora: AL_DIA.hora + 900 * DIA,
+            dia: AL_DIA.dia + 900 * DIA,
+        };
+        assert_eq!(
+            C.repartir(0, i64::MAX, NOW, futuro),
+            [
+                t("d", DIA, 0, futuro.dia),
+                t("h", HORA, futuro.dia, futuro.hora),
+                t("m", 60, futuro.hora, i64::MAX)
+            ]
+        );
+        // Un rango que acaba a media hora termina en minutos, como siempre.
+        assert_eq!(
+            C.repartir(0, NOW, NOW, futuro),
+            C.repartir(0, NOW, NOW, AL_DIA)
+        );
+    }
+
+    #[test]
+    fn los_tramos_siguen_siendo_contiguos_con_cualquier_marca() {
+        let mut azar = Azar(23);
+        for _ in 0..5_000 {
+            let start = NOW - azar.hasta(1_200 * DIA);
+            let end = start + 1 + azar.hasta(NOW + 3_600 - start);
+            let marcas = Marcas {
+                hora: piso(NOW + 30 * DIA - azar.hasta(1_300 * DIA), HORA),
+                dia: piso(NOW + 30 * DIA - azar.hasta(1_300 * DIA), DIA),
+            };
+            let r = C.repartir(start, end, NOW, marcas);
+            let normal = C.repartir(start, end, NOW, AL_DIA);
+            // Se lea de donde se lea, el rango cubierto es el mismo.
+            assert_eq!(
+                (r.first().map(|x| x.desde), r.last().map(|x| x.hasta)),
+                (
+                    normal.first().map(|x| x.desde),
+                    normal.last().map(|x| x.hasta)
+                ),
+                "[{start}, {end}) con {marcas:?}"
+            );
+            for par in r.windows(2) {
+                assert_eq!(par[0].hasta, par[1].desde, "{r:?}");
+                assert!(par[0].gran > par[1].gran, "{r:?}");
+            }
+            for x in &r {
+                let tope = match x.tabla {
+                    "h" => marcas.hora,
+                    "d" => marcas.dia,
+                    _ => i64::MAX,
+                };
+                assert!(x.desde < x.hasta && x.hasta <= tope, "{x:?} con {marcas:?}");
             }
         }
     }
