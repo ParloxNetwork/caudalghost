@@ -10,7 +10,7 @@
 #   target/debian/caudalghost-server_<ver>_amd64.deb  -> headless   (daemon+CLI)
 #   dist-archive/<ver>/                               -> copia de cada versión
 #
-# Requisitos en el PATH: cargo, cargo-deb, cargo-tauri, npm.
+# Requisitos en el PATH: cargo, cargo-deb, npm. Para prepararlo todo desde cero, construir.sh.
 #
 # IMPORTANTE: para que apt/dpkg lo trate como ACTUALIZACIÓN, sube la versión en
 # Cargo.toml -> [workspace.package] version ANTES de cada release. La DB en
@@ -19,7 +19,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-export PATH="$HOME/.cargo/bin:$PATH"
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 
 # Remapeo de rutas embebidas: los binarios PÚBLICOS de las .deb no deben filtrar
 # /home/<dev>/.cargo/... ni el path del proyecto (fuga del usuario del dev) — y es
@@ -37,7 +37,7 @@ export RUSTFLAGS="--remap-path-prefix=$HOME=/home/build ${RUSTFLAGS:-}"
 
 target="${1:-both}"
 
-if [ -n "${CAUDALGHOST_SIN_EBPF:-}" ]; then
+if [ -n "${CAUDALGHOST_SIN_EBPF+x}" ]; then
     echo "CAUDALGHOST_SIN_EBPF está definida: el paquete saldría sin atribución por app. Quítala." >&2
     exit 2
 fi
@@ -59,7 +59,7 @@ build_completions_man() {
 
 build_gui() {
     echo "==> Compilando GUI (Tauri, --no-bundle)"
-    ( cd crates/caudalghost-gui && cargo tauri build --no-bundle )
+    ( cd crates/caudalghost-gui && npm run tauri -- build --no-bundle )
 }
 
 build_desktop_deb() {

@@ -62,8 +62,13 @@ Dos ediciones `.deb`, para Ubuntu 24.04+ y Debian 13+:
 - **Servidor** (`caudalghost-server`) — daemon + CLI, sin dependencias gráficas
 
 Descárgalas de [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest) e instala con
-`sudo apt install ./caudalghost_*_amd64.deb`. Para construirlas desde el código, sigue la
-[guía de instalación](dist/INSTALL.md).
+`sudo apt install ./caudalghost_*_amd64.deb`. Si prefieres compilarlas tú, una línea lo hace todo:
+
+```bash
+git clone https://github.com/ParloxNetwork/caudalghost && cd caudalghost && ./scripts/construir.sh
+```
+
+Más detalle en la [guía de instalación](dist/INSTALL.md).
 
 ### 📏 Qué mide el total
 
@@ -134,8 +139,13 @@ Two `.deb` editions, for Ubuntu 24.04+ and Debian 13+:
 - **Server** (`caudalghost-server`) — daemon + CLI, no graphical dependencies
 
 Download them from [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest) and install with
-`sudo apt install ./caudalghost_*_amd64.deb`. To build them from source, follow the
-[install guide (Spanish)](dist/INSTALL.md).
+`sudo apt install ./caudalghost_*_amd64.deb`. If you'd rather build them yourself, one line does it all:
+
+```bash
+git clone https://github.com/ParloxNetwork/caudalghost && cd caudalghost && ./scripts/construir.sh
+```
+
+More detail in the [install guide (Spanish)](dist/INSTALL.md).
 
 ### 📏 What the total counts
 

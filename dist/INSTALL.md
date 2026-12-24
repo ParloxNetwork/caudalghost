@@ -15,6 +15,19 @@ de ellos descargado, salta al paso 2.
 
 ## 1. Construir los paquetes
 
+Con git instalado, una línea hace el resto, también en un sistema limpio:
+
+```bash
+git clone https://github.com/ParloxNetwork/caudalghost && cd caudalghost && ./scripts/construir.sh
+```
+
+Instala con sudo los paquetes del sistema que falten, descarga las herramientas dentro de
+`target/herramientas` (en las versiones del paquete publicado, sin tocar las tuyas) y compila. Para la
+edición de servidor, añade `server`. Antes de empezar explica lo que hará y pregunta. Si se corta,
+ejecuta `./scripts/construir.sh` otra vez dentro de la carpeta: sigue donde iba.
+
+### A mano
+
 Dependencias del sistema:
 
 ```bash
@@ -27,7 +40,7 @@ Herramientas de Rust (con [rustup](https://rustup.rs)) y, para la GUI, Node 22 c
 ```bash
 rustup toolchain install stable
 rustup toolchain install nightly --component rust-src   # compila la pieza eBPF
-cargo install --locked cargo-deb tauri-cli
+cargo install --locked cargo-deb
 ```
 
 La pieza eBPF necesita además `bpf-linker`: usa el

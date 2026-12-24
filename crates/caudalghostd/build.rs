@@ -43,5 +43,11 @@ fn main() -> anyhow::Result<()> {
         no_default_features: false,
         features: &[],
     };
-    aya_build::build_ebpf([package], Toolchain::default())
+    // Qué nightly la compila: por defecto, el instalado; construir.sh fija uno con fecha.
+    println!("cargo:rerun-if-env-changed=CAUDALGHOST_NIGHTLY");
+    let fijado = std::env::var("CAUDALGHOST_NIGHTLY").ok();
+    let toolchain = fijado
+        .as_deref()
+        .map_or(Toolchain::default(), Toolchain::Custom);
+    aya_build::build_ebpf([package], toolchain)
 }
