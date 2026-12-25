@@ -56,13 +56,22 @@ syncthing,41.9 MiB
 
 ### 📦 Instalación
 
-Dos ediciones `.deb`, para Ubuntu 24.04+ y Debian 13+:
+Dos ediciones `.deb`, para Ubuntu 24.04+ y Debian 13+. Cada una se descarga y se instala con una sola línea.
 
-- **Escritorio** (`caudalghost`) — daemon + CLI + GUI
-- **Servidor** (`caudalghost-server`) — daemon + CLI, sin dependencias gráficas
+**Escritorio** (`caudalghost`) — daemon + CLI + GUI:
 
-Descárgalas de [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest) e instala con
-`sudo apt install ./caudalghost_*_amd64.deb`. Si prefieres compilarlas tú, una línea lo hace todo:
+```bash
+wget -O /tmp/caudalghost.deb https://github.com/ParloxNetwork/caudalghost/releases/download/v0.9.0/caudalghost_0.9.0-1_amd64.deb && sudo apt install /tmp/caudalghost.deb
+```
+
+**Servidor** (`caudalghost-server`) — daemon + CLI, sin dependencias gráficas:
+
+```bash
+wget -O /tmp/caudalghost.deb https://github.com/ParloxNetwork/caudalghost/releases/download/v0.9.0/caudalghost-server_0.9.0-1_amd64.deb && sudo apt install /tmp/caudalghost.deb
+```
+
+Si prefieres los archivos, están en [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest). Y si
+prefieres compilarlos tú, otra línea lo hace todo:
 
 ```bash
 git clone https://github.com/ParloxNetwork/caudalghost && cd caudalghost && ./scripts/construir.sh
@@ -133,13 +142,22 @@ $ caudalghost serie hoy      # "hoy" = today
 
 ### 📦 Install
 
-Two `.deb` editions, for Ubuntu 24.04+ and Debian 13+:
+Two `.deb` editions, for Ubuntu 24.04+ and Debian 13+. Each one downloads and installs with a single line.
 
-- **Desktop** (`caudalghost`) — daemon + CLI + GUI
-- **Server** (`caudalghost-server`) — daemon + CLI, no graphical dependencies
+**Desktop** (`caudalghost`) — daemon + CLI + GUI:
 
-Download them from [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest) and install with
-`sudo apt install ./caudalghost_*_amd64.deb`. If you'd rather build them yourself, one line does it all:
+```bash
+wget -O /tmp/caudalghost.deb https://github.com/ParloxNetwork/caudalghost/releases/download/v0.9.0/caudalghost_0.9.0-1_amd64.deb && sudo apt install /tmp/caudalghost.deb
+```
+
+**Server** (`caudalghost-server`) — daemon + CLI, no graphical dependencies:
+
+```bash
+wget -O /tmp/caudalghost.deb https://github.com/ParloxNetwork/caudalghost/releases/download/v0.9.0/caudalghost-server_0.9.0-1_amd64.deb && sudo apt install /tmp/caudalghost.deb
+```
+
+If you'd rather have the files, they're in [Releases](https://github.com/ParloxNetwork/caudalghost/releases/latest).
+And if you'd rather build them yourself, another line does it all:
 
 ```bash
 git clone https://github.com/ParloxNetwork/caudalghost && cd caudalghost && ./scripts/construir.sh

@@ -15,6 +15,13 @@ primera() { grep -m1 -oP "$1" "$2" || echo "(no encontrada)"; }
 # Versión de caudalghost-core en un Cargo.lock.
 lock() { awk '/^name = "caudalghost-core"$/ {getline; gsub(/version = |"/, ""); print; exit}' "$1"; }
 
+# Versiones que aparecen en las líneas de instalación del README: tiene que ser una sola.
+readme() {
+  local v
+  v="$(grep -oP 'releases/download/v\K[^/]+|caudalghost(-server)?_\K[0-9.]+(?=-[0-9]+_amd64)' README.md | sort -u | paste -sd' ')" || true
+  echo "${v:-(no encontrada)}"
+}
+
 VERSION="$(primera '^version = "\K[^"]+' Cargo.toml)"
 fail=0
 check() {
@@ -33,6 +40,7 @@ check "$GUI/src-tauri/Cargo.toml"       "$(primera '^version = "\K[^"]+' $GUI/sr
 check "$GUI/package.json"               "$(primera '^  "version": "\K[^"]+' $GUI/package.json)"
 check "$GUI/package-lock.json"          "$(primera '^  "version": "\K[^"]+' $GUI/package-lock.json)"
 check "CHANGELOG.md (primera entrada)"  "$(primera '^## \[\K[^]]+' CHANGELOG.md)"
+check "README.md (línea para instalar)" "$(readme)"
 check "metainfo (primera novedad)"      "$(primera '<release version="\K[^"]+' dist/metainfo/net.parlox.caudalghost.metainfo.xml)"
 
 exit "$fail"
